@@ -1991,10 +1991,10 @@ button:disabled {
   margin: 0 auto;
   width: min(100%, 720px);
   padding: 0;
-  border: 1px solid var(--border-strong);
+  border: 1px solid transparent;
   border-radius: 32px;
-  background: var(--panel);
-  color: var(--text);
+  background: var(--bg-user-shared);
+  color: var(--text-user);
   box-shadow: inset 0 1px 2px color-mix(in srgb, var(--overlay) 5%, transparent), 0 16px 40px color-mix(in srgb, var(--overlay) 18%, transparent);
   transition: border-color 160ms ease, box-shadow 160ms ease;
 }
@@ -2004,7 +2004,7 @@ button:disabled {
 }
 
 .composer:focus-within {
-  border-color: var(--focus);
+  border-color: transparent;
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--border) 52%, transparent), inset 0 1px 2px color-mix(in srgb, var(--overlay) 5%, transparent), 0 16px 40px color-mix(in srgb, var(--overlay) 18%, transparent);
 }
 
@@ -2018,7 +2018,8 @@ button:disabled {
 
 .composer.is-expanded {
   padding: 0;
-  background: var(--panel);
+  border-color: transparent;
+  background: var(--bg-user-shared);
 }
 
 .compact-composer-row {
