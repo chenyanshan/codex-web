@@ -1,3 +1,23 @@
+// Optional-view copy follows the view instead of the startup bundle.
+Object.assign((globalThis.CodexWebOptionalCopy ||= {})['zh-CN'] ||= {}, {
+  "Enable webhook": "启用 Webhook",
+  "Webhook endpoint": "Webhook 接口地址",
+  "Webhook key": "Webhook 密钥",
+  "Regenerate key": "重新生成密钥",
+  "Regenerate webhook key?": "重新生成 Webhook 密钥？",
+  "Copy key": "复制密钥",
+  "The current key will stop working immediately.": "当前密钥将立即失效。",
+  "Webhook endpoint copied.": "Webhook 接口地址已复制。",
+  "Webhook key copied.": "Webhook 密钥已复制。",
+  "Webhook is disabled.": "Webhook 已停用。",
+  "Webhook key is not available.": "Webhook 密钥不可用。",
+  "Regenerate this legacy key once to make it copyable.": "请重新生成一次旧密钥，之后即可随时复制。",
+  "Could not load webhook settings.": "无法加载 Webhook 设置。",
+  "Could not update webhook settings.": "无法更新 Webhook 设置。",
+  "Could not regenerate webhook key.": "无法重新生成 Webhook 密钥。",
+  "Could not copy webhook endpoint.": "无法复制 Webhook 接口地址。",
+  "Could not copy webhook key.": "无法复制 Webhook 密钥。"
+});
 // Focused presentation boundary; all application capabilities are explicit.
 (function install(globalScope) {
   function createRenderer(context) {

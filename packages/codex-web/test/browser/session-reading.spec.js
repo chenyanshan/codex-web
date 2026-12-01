@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { repairAttachmentHistory } from '../../src/attachment_history.ts';
+import { paginateSessionTimeline } from '../../src/session_timeline_page.ts';
 test.use({ serviceWorkers: 'block' });
 
 const id = 'session_browser_history';
@@ -25,7 +26,7 @@ test.beforeEach(async ({ page }, info) => {
   await page.addInitScript(() => { localStorage.setItem('codexWebToken', 'browser-fixture-token'); localStorage.setItem('codexWebLanguage', 'en'); });
   await page.route('**/app.js*', async route => {
     const response = await route.fetch();
-    await route.fulfill({ response, body: `${await response.text()}\nglobalThis.__readingTest = { state, applyTurnEvent, applyLanguage, reading: SESSION_READING, pageRequest: () => sessionTimelinePageRequest };` });
+    await route.fulfill({ response, body: `${await response.text()}\nglobalThis.__readingTest = { state, applyTurnEvent, applyLanguage, render, loadOlderSessionTimelinePage, reading: SESSION_READING, pageRequest: () => sessionTimelinePageRequest };` });
   });
 });
 async function open(page, options = {}) {
@@ -598,6 +599,54 @@ test('scrolling crosses both local window boundaries automatically and preserves
   expect(timelineRequests).toBe(1);
   await expect(page.getByRole('button', { name: /Show (earlier|newer) messages/ })).toHaveCount(0);
   await page.screenshot({ path: info.outputPath('automatic-window-paging.png'), animations: 'disabled' });
+});
+
+test('canonical pages evict refetchable history while detached latest output preserves the reader and draft', async ({ page }) => {
+  const checkpoint = { generation: 'browser-reading', revision: 1 };
+  const all = messages(452).map((item, index) => ({ ...item, timeline: { ...checkpoint,
+    id: item.id, position: index + 1, version: 1, aliases: [`native_${item.id}`],
+  } }));
+  await open(page, { count: 452, handle: async (route, url) => {
+    if (!url.pathname.endsWith('/timeline')) return false;
+    const result = paginateSessionTimeline(all, url, items => items, { sessionId: id, scope: 'single:workspace', checkpoint });
+    await route.fulfill({ json: { ...result, session: { ...metadata, timelineCheckpoint: checkpoint } } });
+    return true;
+  } });
+  await page.locator('#prompt-input').fill('Preserve this canonical paging draft');
+  const history = await page.evaluate(async () => {
+    const { state, render, loadOlderSessionTimelinePage, reading } = globalThis.__readingTest;
+    let maxItems = 0, applied = 0;
+    for (let step = 0; step < 10 && state.currentSession.timelineNextBefore; step++) {
+      reading.input();
+      state.timelineWindowEnd = 80;
+      state.timelineShouldFollowLatest = false;
+      render();
+      document.querySelector('#timeline').scrollTop = 0;
+      if (!await loadOlderSessionTimelinePage('before')) break;
+      applied++;
+      maxItems = Math.max(maxItems, state.sessionHistoryItems.length);
+    }
+    return { applied, maxItems, first: state.sessionHistoryItems[0].id, hasNewer: state.currentSession.timelineHasNewer };
+  });
+  expect(history).toEqual({ applied: 9, maxItems: 300, first: 'reading_0', hasNewer: true });
+  const before = await readAt(page, 520);
+  checkpoint.revision++;
+  const latest = { id: 'canonical_latest', kind: 'message', role: 'assistant', label: 'Assistant', meta: 'final',
+    turnId: 'canonical_latest_turn', text: 'Canonical answer after the reader moved away',
+    timeline: { ...checkpoint, id: 'canonical_latest', position: all.length + 1, version: 1, aliases: [] } };
+  all.push(latest);
+  await page.evaluate(({ latest, checkpoint }) => {
+    const { state, applyTurnEvent } = globalThis.__readingTest;
+    state.pendingTurn = true;
+    state.turnId = latest.turnId;
+    applyTurnEvent({ ...latest, type: 'assistant.final', itemId: latest.id, timelineCheckpoint: checkpoint }, null);
+  }, { latest, checkpoint });
+  await expect(page.locator('#timeline')).not.toContainText(latest.text);
+  await expectAnchor(page, before);
+  await page.locator('#timeline-jump-latest').click();
+  await expect(page.locator('#timeline')).toContainText(latest.text);
+  await expect(page.locator('#prompt-input')).toHaveValue('Preserve this canonical paging draft');
+  await expect.poll(() => page.evaluate(() => globalThis.__readingTest.state.sessionHistoryItems.length)).toBe(50);
 });
 
 test('scrollbar and keyboard input preload history while programmatic positioning does not', async ({ page }) => {

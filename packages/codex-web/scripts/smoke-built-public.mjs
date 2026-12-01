@@ -7,7 +7,7 @@ import { verifyBuiltPublic } from './build-public.mjs';
 import { createCodexWebServer } from '../dist/server.js';
 import { loadServiceConfig } from '../dist/config.js';
 
-await verifyBuiltPublic();
+const { startupBundle } = await verifyBuiltPublic();
 
 // Real production server/static path, isolated state and inert provider: no Codex execution.
 const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-web-built-smoke-'));
@@ -36,16 +36,20 @@ try {
   assert.equal(await page.getByRole('searchbox').count(), 0);
   assert.equal(await page.locator('#session-activity-filter').count(), 0);
   assert.deepEqual(failures, []);
-  assert.ok(scripts.length >= 10);
+  const startupScripts = await page.locator('script[src]').evaluateAll(tags => tags.map(tag => new URL(tag.src).pathname));
+  assert.deepEqual(startupScripts, ['/boot-recovery.js', '/theme-init.js', `/${startupBundle.name}`, '/app.js']);
+  assert.ok(startupScripts.every(name => scripts.some(script => new URL(script.url).pathname === name)));
   assert.ok(scripts.every((script) => script.status === 200));
   const appResponse = await page.request.get(`${url}/app.js`);
   const served = await appResponse.text();
   const emitted = await fs.readFile(new URL('../dist/public/app.js', import.meta.url), 'utf8');
   const appScript = await page.locator('script[src*="/app.js"]').getAttribute('src');
   const buildId = new URL(appScript, url).searchParams.get('v');
-  const portableAssets = ['runtime-settings.js', 'user-input-view.js', 'user-input-view.css', 'work-details-view.css'];
-  const lazyAssets = new Set(['admin-ui.css', 'session-file-viewer.js', 'webhook-settings.js', ...portableAssets]);
-  const addedAssets = [...portableAssets, 'boot-recovery.js', 'approval-ui.js', 'approval-ui.css', 'settings-ui.js', 'settings-ui.css', 'admin-ui.css', 'submission-identity.js', 'timeline-model.js', 'lazy-feature.js', 'session-file-viewer.js', 'webhook-settings.js'];
+  const portableAssets = ['runtime-settings.js', 'user-input-view.js', 'user-input-view.css', 'work-details-view.css', 'message-preview.js', 'message-preview.css'];
+  const adminAssets = ['admin-ui.js', 'admin-ui.css', 'admin-data.js', 'admin-editor.js'];
+  const settingsAssets = ['app-settings-view.js', 'settings-ui.css'];
+  const notInShell = new Set([...startupBundle.inputs, ...settingsAssets, ...adminAssets, 'session-file-viewer.js', 'session-file-viewer.css', 'webhook-settings.js', ...portableAssets]);
+  const addedAssets = [...portableAssets, ...adminAssets, ...settingsAssets, startupBundle.name, 'boot-recovery.js', 'approval-ui.js', 'approval-ui.css', 'settings-ui.js', 'submission-identity.js', 'timeline-model.js', 'lazy-feature.js', 'session-file-viewer.js', 'session-file-viewer.css', 'webhook-settings.js'];
   for (const name of addedAssets) {
     const assetUrl = `${url}/${name}`;
     const unversioned = await fetch(assetUrl);
@@ -54,7 +58,7 @@ try {
     const body = await unversioned.text();
     const emittedAsset = await fs.readFile(new URL(`../dist/public/${name}`, import.meta.url), 'utf8');
     assert.equal(body, emittedAsset.replaceAll('__CODEX_WEB_BUILD_ID__', buildId), `${name} must come from dist/public`);
-    assert.equal(await page.locator(`[src="/${name}?v=${buildId}"], [href="/${name}?v=${buildId}"]`).count(), lazyAssets.has(name) ? 0 : 1, name);
+    assert.equal(await page.locator(`[src="/${name}?v=${buildId}"], [href="/${name}?v=${buildId}"]`).count(), notInShell.has(name) ? 0 : 1, name);
     for (const encoding of ['br', 'gzip']) {
       const headers = { 'Accept-Encoding': encoding };
       const asset = await fetch(`${assetUrl}?v=${buildId}`, { headers });
@@ -84,12 +88,15 @@ try {
     await Promise.all([
       import(`/runtime-settings.js?v=${encodeURIComponent(buildId)}`),
       import(`/user-input-view.js?v=${encodeURIComponent(buildId)}`),
+      import(`/message-preview.js?v=${encodeURIComponent(buildId)}`),
+      globalThis.CodexWebLazyFeature.loadStylesheet(`/message-preview.css?v=${encodeURIComponent(buildId)}`),
       globalThis.CodexWebLazyFeature.loadStylesheet(`/work-details-view.css?v=${encodeURIComponent(buildId)}`),
       globalThis.CodexWebLazyFeature.loadStylesheet(`/user-input-view.css?v=${encodeURIComponent(buildId)}`),
     ]);
-    return [typeof globalThis.CodexWebRuntimeSettings?.mountRuntimeSettings, typeof globalThis.CodexWebUserInput?.createUserInputView];
+    return [typeof globalThis.CodexWebRuntimeSettings?.mountRuntimeSettings, typeof globalThis.CodexWebUserInput?.createUserInputView,
+      typeof globalThis.CodexWebMessagePreview?.createRenderer];
   }, buildId);
-  assert.deepEqual(portableViews, ['function', 'function'], 'portable views and styles must load from the production build');
+  assert.deepEqual(portableViews, ['function', 'function', 'function'], 'portable views and styles must load from the production build');
   const lazyViews = await page.evaluate(async buildId => {
     await Promise.all([
       import(`/session-file-viewer.js?v=${encodeURIComponent(buildId)}`),
@@ -100,6 +107,19 @@ try {
   }, buildId);
   assert.deepEqual(lazyViews, ['function', 'function'], 'production optional views must load successfully');
   assert.equal(await page.locator(`link[href="/admin-ui.css?v=${buildId}"]`).count(), 1);
+  await page.waitForFunction(async ({ buildId, settingsAssets }) => {
+    if (!navigator.serviceWorker.controller) return false;
+    const cache = await caches.open(`codex-web-static-${buildId}`);
+    return (await Promise.all(settingsAssets.map(name => cache.match(`/${name}?v=${buildId}`)))).every(Boolean);
+  }, { buildId, settingsAssets });
+  await page.context().setOffline(true);
+  await page.locator('#mobile-sidebar-toggle-button').click();
+  await page.locator('#open-app-settings-button').click();
+  await page.getByRole('navigation', { name: 'Settings sections' }).waitFor();
+  await page.locator('[data-app-theme="dark-gold"]').click();
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark-gold');
+  assert.equal(await page.locator(`link[href="/settings-ui.css?v=${buildId}"]`).count(), 1);
+  await page.context().setOffline(false);
   assert.deepEqual(failures, []);
   assert.ok(scripts.every(script => script.status === 200));
   assert.equal(served, emitted.replaceAll('__CODEX_WEB_BUILD_ID__', buildId));

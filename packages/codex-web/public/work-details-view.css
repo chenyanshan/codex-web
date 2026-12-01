@@ -29,8 +29,10 @@
 .work-history-heading { border-top: 1px solid var(--border); }
 .work-history-control { border-bottom: 1px solid var(--border); }
 .work-history-control button, .work-new-activity button, .work-detail-body button { min-height: 44px; }
-.work-new-activity { position: sticky; bottom: 0; display: flex; justify-content: flex-end; padding: 8px 0; pointer-events: none; }
+.work-new-activity { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; padding: 8px 0; pointer-events: none; }
 .work-new-activity button { pointer-events: auto; background: var(--panel); font-size: 12px; }
+.work-history-heading[hidden], .work-new-activity[hidden] { display: none; }
+[data-work-earlier-control] { display: contents; }
 .work-progress-failed { margin: 0; color: var(--danger); font-size: 13px; }
 .work-events { min-width: 0; display: grid; }
 .work-detail { min-width: 0; border-top: 1px solid var(--border); }
@@ -163,6 +165,85 @@
   font-weight: 600;
 }
 
+.work-text-content {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.work-text-block:has(> .work-text-content > .work-retained-reader) > .work-section-label {
+  display: none;
+}
+
+.work-retained-reader {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.work-retained-toolbar,
+.work-retained-actions,
+.work-retained-title,
+.work-retained-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+
+.work-retained-title { flex: 1 1 112px; align-items: baseline; gap: 4px 8px; }
+.work-retained-actions { margin-inline-start: auto; }
+.work-retained-meta { font-size: 12px; color: var(--muted); }
+.work-retained-meta [data-work-content-latest] { margin-inline-start: auto; }
+.work-retained-meta[hidden], .work-retained-nav[hidden] { display: none; }
+.work-retained-file { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.work-retained-reader .work-retained-page {
+  min-width: 0;
+  max-block-size: min(36dvh, 360px);
+  overflow: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+
+.work-diff-line[data-work-line-continuation] .work-line-number:first-child::before { content: '↳'; }
+
+@media (max-width: 419px) {
+  .work-retained-title { flex-basis: 64px; }
+  .work-retained-reader .work-retained-page { max-block-size: min(29dvh, 280px); }
+}
+
+.work-retained-nav {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.work-retained-reader button {
+  min-height: 44px;
+  max-width: 100%;
+  padding-inline: 10px;
+  white-space: normal;
+}
+
+.work-retained-reader button:disabled {
+  opacity: 1;
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+.work-retained-reader .work-retained-error,
+.work-retained-reader .work-retained-feedback {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .work-output {
   margin: 0;
   padding: 8px;
@@ -187,7 +268,11 @@
 .work-details-dialog .work-output { padding: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel-2); font-size: 13px; line-height: 1.6; }
 .work-raw > summary { min-height: 44px; padding: 12px 0; color: var(--muted); font-size: 13px; cursor: pointer; }
 .work-diff { overflow-x: auto; border: 1px solid var(--border); border-radius: 6px; font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-.work-diff-line { display: grid; grid-template-columns: 4ch 4ch minmax(0, 1fr); min-width: max-content; }
+.work-diff-line {
+  display: grid;
+  grid-template-columns: repeat(2, max(4ch, calc(var(--work-diff-number-width, 1ch) + 13px))) minmax(0, 1fr);
+  min-width: max-content;
+}
 .work-diff-line code { white-space: pre; padding: 0 12px; font: inherit; color: var(--text); }
 .work-line-number { padding: 0 6px; color: var(--muted); border-right: 1px solid var(--border); text-align: right; user-select: none; }
 .work-diff-line[data-change="added"] { background: color-mix(in srgb, var(--success) 12%, var(--panel)); }
@@ -212,6 +297,12 @@
   border-bottom: 1px solid var(--border);
   scrollbar-width: thin;
 }
+.work-overview:has(.work-retained-reader) {
+  position: static;
+  max-height: none;
+  overflow: visible;
+}
+
 .work-details-header {
   flex: 0 0 auto;
   min-height: 52px;
@@ -237,6 +328,7 @@
   min-height: 0;
   padding: 6px 14px 18px;
   overflow-y: auto;
+  overflow-anchor: none;
   scroll-padding: calc(min(42dvh, 340px) + 12px) 0 12px;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;

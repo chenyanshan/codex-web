@@ -1,25 +1,159 @@
 // Pure timeline representation and bounded cache serialization.
 (function installTimelineModel() {
+  function createDisplayIndex(items, isVisible, windowSize) {
+    // Index only excluded rows. The window reads the selected rows directly
+    // from the owning timeline and retains at most one window of references.
+    const excluded = [];
+    items.forEach((item, index) => { if (!isVisible(item)) excluded.push(index); });
+    let revision = 0;
+    let selection = null;
+    const length = () => items.length - excluded.length;
+    function lowerBound(index, visibleIndex = false) {
+      let low = 0, high = excluded.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (excluded[middle] - (visibleIndex ? middle : 0) < index) low = middle + 1;
+        else high = middle;
+      }
+      return low;
+    }
+    return {
+      get length() { return length(); },
+      select(windowEnd) {
+        const end = Math.min(length(), windowEnd ?? length());
+        if (selection?.revision === revision && selection.end === end) return selection.items;
+        const visible = [];
+        for (let index = Math.max(0, end - windowSize); index < end; index++) {
+          visible.push(items[index + lowerBound(index + 1, true)]);
+        }
+        const unchanged = visible.length === selection?.items.length && visible.every((item, index) => item === selection.items[index]);
+        selection = { end, revision, items: unchanged ? selection.items : visible };
+        return selection.items;
+      },
+      update(index, item, previous) {
+        const position = lowerBound(index);
+        const wasExcluded = excluded[position] === index;
+        const isExcluded = !isVisible(item);
+        if (isExcluded && !wasExcluded) excluded.splice(position, 0, index);
+        if (wasExcluded && !isExcluded) excluded.splice(position, 1);
+        if (!isExcluded || (!wasExcluded && previous !== undefined)) revision++;
+      },
+      findIndex(matches) {
+        let hidden = 0;
+        for (let index = 0; index < items.length; index++) {
+          if (excluded[hidden] === index) hidden++;
+          else if (matches(items[index])) return index - hidden;
+        }
+        return -1;
+      },
+    };
+  }
+
   function createModel(context) {
     const { MAX_TIMELINE_CACHE_ITEMS, MAX_TIMELINE_CACHE_MAP_ITEMS, MAX_TIMELINE_ITEM_TEXT, MAX_TIMELINE_SUMMARY_TEXT, MAX_TIMELINE_SUMMARY_ARRAY_ITEMS, MAX_TIMELINE_SUMMARY_OBJECT_KEYS, MAX_TIMELINE_SUMMARY_DEPTH, normalizeStreamCursor, restrictedFinalAssistantItemsForTurn, timelineRoleForThreadItem, isFailureTurnStatus, runtimeTurnErrorMessage, firstInputForSession, restrictedFinalAssistantTimelineIndexes, sessionTurns, assistantTimelineEntryId, assistantProjectionMeta, normalizeAssistantProjectionPhase, isTurnInterruptTimeoutMessage, timelineMessageIdentity, normalizeTimelineMessageDisplay, isBackgroundMcpTransportFailure, isRecoverableToolRouterFailure, publicRuntimeTurnFailureMessage } = context;
-function serializeTimelineCacheEntry(sessionId, value) {
-  if (!sessionId || !value) {
-    return null;
+    const timelineCopies = new WeakMap();
+    const workCopies = new WeakMap();
+    const serializedCaches = new WeakMap();
+
+function takeTimelineCacheSnapshot(items, revision = 0) {
+  const previous = timelineCopies.get(items);
+  if (previous?.revision === revision) return previous;
+  const timeline = cloneTimelineEntries(items);
+  let messageCount = 0, hasPreview = false, hasPending = false;
+  for (const item of items) {
+    if (item?.kind !== 'work') messageCount++;
+    if (isTimelineContentPreview(item)) hasPreview = true;
+    if (item?.kind === 'message' && item.meta === 'pending') hasPending = true;
   }
+  const snapshot = { revision, timeline, complete: timeline.length === messageCount && !hasPreview, hasPending };
+  timelineCopies.set(items, snapshot);
+  return snapshot;
+}
+
+function takeWorkCacheSnapshot(items, revision) {
+  const previous = workCopies.get(items);
+  if (previous?.revision === revision) return previous.items;
+  const snapshot = cloneCacheMap(items);
+  workCopies.set(items, { revision, items: snapshot });
+  return snapshot;
+}
+
+function historyCacheBounds(entry, retainedCount, sourceCount = retainedCount, legacy = false) {
+  const historyTrimmed = entry.historyTrimmed === true || Boolean(entry.timelineCheckpoint?.generation
+    && retainedCount === MAX_TIMELINE_CACHE_ITEMS && (sourceCount > retainedCount || legacy && entry.historyComplete !== true));
+  return {
+    historyTrimmed,
+    nextBefore: historyTrimmed ? null : entry.nextBefore ?? null,
+    nextAfter: historyTrimmed ? null : entry.nextAfter ?? null,
+  };
+}
+
+function takeHistoryCacheSnapshot({ history, previous, session, authoritative, timeline, revision, pendingMessages }) {
+  const base = history.length || !Array.isArray(previous?.history) ? history : previous.history;
+  const pending = pendingMessages ? pendingMessages(base, timeline) : [];
+  const source = pending.length ? [...base, ...pending] : base;
+  const hasNewer = session?.timelineHasNewer === true;
+  const baseComplete = !hasNewer && session?.timelineComplete !== false && (authoritative && history.length > 0 || previous?.historyComplete === true);
+  const snapshot = source === previous?.history && source !== history
+    ? { timeline: source, complete: previous.historyComplete === true }
+    : takeTimelineCacheSnapshot(source, source === timeline ? revision : 0);
+  const bounds = historyCacheBounds({ historyTrimmed: session?.timelineHistoryTrimmed, timelineCheckpoint: session?.timelineCheckpoint,
+    nextBefore: session?.timelineNextBefore, nextAfter: session?.timelineNextAfter }, snapshot.timeline.length, source.length);
+  return {
+    history: snapshot.timeline,
+    historyComplete: !bounds.historyTrimmed && baseComplete && snapshot.complete && snapshot.timeline.length === source.length,
+    hasNewer,
+    ...bounds,
+  };
+}
+
+function restoredHistoryFields(cached) {
+  return {
+    timelineHasNewer: cached.hasNewer === true,
+    timelineNextBefore: cached.nextBefore ?? null,
+    timelineNextAfter: cached.nextAfter ?? null,
+    timelineComplete: cached.historyComplete === true,
+    timelineHistoryTrimmed: cached.historyTrimmed === true,
+  };
+}
+
+function serializeTimelineCache(cache, version) {
+  const previous = serializedCaches.get(cache);
+  const memo = new Map();
+  // At most 1 MiB of estimated UTF-16 text, owned only by this cache Map.
+  let remainingCharacters = 512 * 1024;
+  const entries = [];
+  for (const [sessionId, value] of cache) {
+    const cached = previous?.get(sessionId);
+    const json = cached && cached.value === value ? cached.json : JSON.stringify(serializeTimelineCacheEntry(sessionId, value));
+    if (json.length <= remainingCharacters) {
+      memo.set(sessionId, { value, json });
+      remainingCharacters -= json.length;
+    }
+    entries.push(json);
+  }
+  serializedCaches.set(cache, memo);
+  return `{"version":${version},"entries":[${entries.join(',')}]}`;
+}
+
+function serializeTimelineCacheEntry(sessionId, value) {
+  const streamCursor = value.checkpointComplete === true ? normalizeStreamCursor(value.streamCursor) : null;
+  const { historyTrimmed, nextBefore, nextAfter } = historyCacheBounds(value);
   return {
     sessionId,
     savedAt: typeof value.savedAt === 'number' ? value.savedAt : 0,
     validatedAt: typeof value.validatedAt === 'number' ? value.validatedAt : 0,
     sessionUpdatedAt: typeof value.sessionUpdatedAt === 'number' ? value.sessionUpdatedAt : 0,
-    timeline: cloneTimelineEntries(value.timeline || []),
-    history: cloneTimelineEntries(value.history || []),
+    timeline: value.timeline || [],
+    history: value.history || [],
     historyComplete: value.historyComplete === true,
+    ...(historyTrimmed ? { historyTrimmed: true } : {}),
     checkpointComplete: value.checkpointComplete === true,
     timelineCheckpoint: value.timelineCheckpoint || null,
-    hasNewer: value.hasNewer === true, nextBefore: value.nextBefore ?? null, nextAfter: value.nextAfter ?? null,
-    batches: [...cloneCacheMap(value.batches).entries()],
-    approvals: [...cloneCacheMap(value.approvals).entries()],
-    ...(value.checkpointComplete === true && normalizeStreamCursor(value.streamCursor) ? { streamCursor: normalizeStreamCursor(value.streamCursor) } : {}),
+    hasNewer: value.hasNewer === true, nextBefore, nextAfter,
+    batches: [...(value.batches || [])],
+    approvals: [...(value.approvals || [])],
+    ...(streamCursor ? { streamCursor } : {}),
   };
 }
 
@@ -27,30 +161,31 @@ function deserializeTimelineCacheEntry(entry) {
   if (!entry || typeof entry.sessionId !== 'string' || !entry.sessionId) {
     return null;
   }
-  const checkpointComplete = entry.checkpointComplete === true || entry.checkpointComplete == null
-    && Array.isArray(entry.timeline) && entry.timeline.length < MAX_TIMELINE_CACHE_ITEMS
-    && entry.timeline.every(item => typeof item?.text !== 'string' || item.text.length <= MAX_TIMELINE_ITEM_TEXT);
-  const batches = Array.isArray(entry.batches)
-    ? entry.batches.filter(isCacheMapPair)
-    : [];
-  const approvals = Array.isArray(entry.approvals)
-    ? entry.approvals.filter(isCacheMapPair)
-    : [];
+  const timeline = cloneTimelineEntries(entry.timeline);
+  const history = cloneTimelineEntries(entry.history);
+  const hasNewer = entry.hasNewer === true;
+  const bounds = historyCacheBounds(entry, history.length, entry.history?.length, true);
+  const checkpointComplete = !hasNewer && Array.isArray(entry.timeline) && !timeline.some(isTimelineContentPreview)
+    && (entry.checkpointComplete === true && entry.timeline.length <= MAX_TIMELINE_CACHE_ITEMS
+      || entry.checkpointComplete == null && entry.timeline.length < MAX_TIMELINE_CACHE_ITEMS);
+  const streamCursor = checkpointComplete ? normalizeStreamCursor(entry.streamCursor) : null;
   return {
     sessionId: entry.sessionId,
     value: {
       savedAt: typeof entry.savedAt === 'number' ? entry.savedAt : 0,
       validatedAt: typeof entry.validatedAt === 'number' ? entry.validatedAt : 0,
       sessionUpdatedAt: typeof entry.sessionUpdatedAt === 'number' ? entry.sessionUpdatedAt : 0,
-      timeline: cloneTimelineEntries(Array.isArray(entry.timeline) ? entry.timeline : []),
-      history: cloneTimelineEntries(Array.isArray(entry.history) ? entry.history : []),
-      historyComplete: entry.historyComplete === true,
+      timeline,
+      history,
+      historyComplete: !bounds.historyTrimmed && !hasNewer && entry.historyComplete === true && Array.isArray(entry.history) && entry.history.length <= MAX_TIMELINE_CACHE_ITEMS
+        && !history.some(isTimelineContentPreview),
       checkpointComplete,
       timelineCheckpoint: entry.timelineCheckpoint || null,
-      hasNewer: entry.hasNewer === true, nextBefore: entry.nextBefore ?? null, nextAfter: entry.nextAfter ?? null,
-      batches: new Map(batches),
-      approvals: new Map(approvals),
-      ...(checkpointComplete && normalizeStreamCursor(entry.streamCursor) ? { streamCursor: normalizeStreamCursor(entry.streamCursor) } : {}),
+      hasNewer,
+      ...bounds,
+      batches: cloneCacheMap(entry.batches),
+      approvals: cloneCacheMap(entry.approvals),
+      ...(streamCursor ? { streamCursor } : {}),
     },
   };
 }
@@ -108,6 +243,10 @@ function cloneTimelineEntries(entries) {
     .filter(Boolean);
 }
 
+function isTimelineContentPreview(item) {
+  return item?.contentPreview === true || typeof item?.text === 'string' && item.text.length > MAX_TIMELINE_ITEM_TEXT;
+}
+
 function cloneTimelineItem(item) {
   if (!item || typeof item !== 'object') {
     return null;
@@ -116,6 +255,7 @@ function cloneTimelineItem(item) {
   if (clone.submissionId && !clone.clientMessageId && globalThis.CodexWebSubmissionIdentity) clone.clientMessageId = globalThis.CodexWebSubmissionIdentity.clientMessageId(clone.submissionId);
   if (typeof clone.text === 'string' && clone.text.length > MAX_TIMELINE_ITEM_TEXT) {
     clone.text = `${clone.text.slice(0, MAX_TIMELINE_ITEM_TEXT)}...`;
+    clone.contentPreview = true;
   }
   return clone;
 }
@@ -321,7 +461,7 @@ function timelineProjectionIdentity(item) {
   ].join('\u0000');
 }
 
-function dedupeTimelineProjectionEntries(entries, { legacyProviderIds = false } = {}) {
+function dedupeTimelineProjectionEntries(entries, { legacyProviderIds = false, shareRecords = false } = {}) {
   const source = (Array.isArray(entries) ? entries : []).filter((item) => (
     Boolean(item)
     && !(item?.kind === 'message' && item.role === 'system' && isTurnInterruptTimeoutMessage(item.text))
@@ -337,7 +477,7 @@ function dedupeTimelineProjectionEntries(entries, { legacyProviderIds = false } 
   const result = [];
   const indexes = new Map();
   for (const original of source) {
-    let item = { ...original };
+    let item = shareRecords ? original : { ...original };
     const turnId = timelineTurnId(item);
     const finalKey = item?.kind === 'message' && item.role === 'assistant' && turnId && item.text
       ? `${turnId}\u0000${item.text}`
@@ -458,6 +598,7 @@ function normalizeSessionTimelineItem(item) {
     ...Object.fromEntries(['submissionId', 'deliveryLabel', 'historyAnchorId'].filter(key => typeof item[key] === 'string' && item[key]).map(key => [key, item[key]])),
     ...(typeof item.phase === 'string' && item.phase ? { phase: item.phase } : {}),
     ...(typeof item.lifecycle === 'string' && item.lifecycle ? { lifecycle: item.lifecycle } : {}),
+    ...(item.contentPreview === true ? { contentPreview: true } : {}),
     ...(item.streaming === true ? { streaming: true } : {}),
     ...(typeof item.source === 'string' && item.source ? { source: item.source } : {}),
     ...(display.attachments.length ? { attachments: display.attachments } : {}),
@@ -465,66 +606,7 @@ function normalizeSessionTimelineItem(item) {
   };
 }
 
-    return { serializeTimelineCacheEntry, deserializeTimelineCacheEntry, isCacheMapPair, cloneCacheMap, sanitizeCacheValue, cloneTimelineEntries, cloneTimelineItem, fullHydratedTimelineFromSession, markKnownFinalTimelineEntries, canonicalizeStoredTimelineEntries, threadTimelineItemId, historicalAssistantProjectionPhase, timelineTurnId, timelineProjectionIdentity, dedupeTimelineProjectionEntries, timelineSemanticProjectionKey, timelineEntriesAreTransientDuplicates, preferredTimelineDuplicate, normalizeSessionTimeline, normalizeSessionTimelineItem };
+    return { serializeTimelineCache, deserializeTimelineCacheEntry, takeTimelineCacheSnapshot, takeHistoryCacheSnapshot, takeWorkCacheSnapshot, historyCacheBounds, restoredHistoryFields, isCacheMapPair, sanitizeCacheValue, cloneTimelineItem, fullHydratedTimelineFromSession, markKnownFinalTimelineEntries, canonicalizeStoredTimelineEntries, threadTimelineItemId, historicalAssistantProjectionPhase, timelineTurnId, timelineProjectionIdentity, dedupeTimelineProjectionEntries, timelineSemanticProjectionKey, timelineEntriesAreTransientDuplicates, preferredTimelineDuplicate, normalizeSessionTimeline, normalizeSessionTimelineItem };
   }
-function workDetailsForItem(item, { classifyWorkBatch, workFileChanges, workTimelineEntryOrder, inlineWorkTimelineId, primitiveWorkText }) {
-function workDetailTitle(batch, kind, fileChanges) {
-  const summary = batch?.summary || {};
-  if (kind === 'command' || kind === 'read') {
-    return primitiveWorkText(summary.command) || primitiveWorkText(batch?.title) || 'Command';
-  }
-  if (kind === 'edit' && fileChanges.length) {
-    const firstPath = primitiveWorkText(fileChanges[0]?.path);
-    if (firstPath) {
-      return fileChanges.length === 1
-        ? firstPath
-        : `${firstPath} +${fileChanges.length - 1}`;
-    }
-  }
-  return primitiveWorkText(batch?.title)
-    || primitiveWorkText(summary?.command || summary?.reason)
-    || 'Tool activity';
-}
-
-
-
-  const orderedDetails = [];
-  for (const [index, batch] of (item.batches || []).entries()) {
-    const kind = classifyWorkBatch(batch);
-    const fileChanges = workFileChanges(batch);
-    orderedDetails.push({
-      order: workTimelineEntryOrder(inlineWorkTimelineId(item.turnId, batch.batchId), index),
-      fallbackOrder: index,
-      detail: {
-        id: batch.batchId || batch.id || `${item.turnId || 'turn'}-batch-${index}`,
-        kind,
-        title: workDetailTitle(batch, kind, fileChanges),
-        status: batch.status || '',
-        summary: batch.summary || {},
-        fileChanges,
-      },
-    });
-  }
-  const batchCount = orderedDetails.length;
-  for (const [index, approval] of (item.approvals || []).entries()) {
-    const fallbackOrder = batchCount + index;
-    orderedDetails.push({
-      order: workTimelineEntryOrder(`approval_${approval.approvalId || ''}`, fallbackOrder),
-      fallbackOrder,
-      detail: {
-        id: approval.approvalId || approval.id || `${item.turnId || 'turn'}-approval-${index}`,
-        kind: 'approval',
-        title: approval.summary?.command || approval.summary?.reason || approval.approvalKind || 'Approval requested',
-        status: approval.resolved ? approval.summary?.decision || 'resolved' : 'requested',
-        summary: approval.summary || {},
-        fileChanges: [],
-      },
-    });
-  }
-  return orderedDetails
-    .sort((left, right) => left.order - right.order || left.fallbackOrder - right.fallbackOrder)
-    .map((entry) => entry.detail);
-}
-
-  globalThis.CodexWebTimelineModel = { createModel, workDetailsForItem };
+  globalThis.CodexWebTimelineModel = { createDisplayIndex, createModel };
 }());

@@ -38,20 +38,85 @@ test('approval decisions disable together while sending and retain the draft', a
   await expect(prompt).toHaveValue('Keep this draft during approval');
 });
 
-test('a lost approval response stays unconfirmed without resending and accepts a later resolution', async ({ page }) => {
+test('a lost approval response can check status in the same document and accept a later resolution', async ({ page }) => {
   let requests = 0;
   await page.route('**/api/approvals/approval_browser_fixture/*', route => { requests++; return route.abort('failed'); });
   await openApproval(page, 'zh-CN');
+  const prompt = page.locator('#prompt-input');
+  await prompt.fill('Keep this draft while checking');
+  await page.evaluate(() => { window.approvalDocument = 'same-document'; });
   await page.locator('[data-approval-action="accept"]').click();
-  await expect(page.getByText('审批是否送达尚未确认。请刷新会话后再处理。', { exact: true })).toBeVisible();
+  await expect(page.locator('.approval-card.is-uncertain .approval-state')).toHaveText('送达尚未确认');
   await expect(page.locator('[data-approval-action="deny"]')).toBeDisabled();
+  const check = page.getByRole('button', { name: '检查审批状态' });
+  let failCheck = true;
+  let releaseCheck;
+  let checks = 0;
+  const heldCheck = new Promise(resolve => { releaseCheck = resolve; });
+  await page.route('**/api/sessions/session_browser_fixture/status', async route => {
+    checks++;
+    if (failCheck) return route.fulfill({ status: 503, json: { error: 'status_unavailable' } });
+    await heldCheck;
+    return route.continue();
+  });
+  await check.focus();
+  await check.press('Enter');
+  await expect(page.locator('.approval-feedback')).toContainText('暂未检查到审批状态。');
+  await expect(page.locator('.composer-error, .history-load-error')).toHaveCount(0);
+  await expect(check).toBeFocused();
+  failCheck = false;
+  const statusRead = page.waitForResponse(response => new URL(response.url()).pathname === '/api/sessions/session_browser_fixture/status'
+    && response.request().method() === 'GET');
+  await check.press('Enter');
+  const checking = page.getByRole('button', { name: '正在检查审批状态…' });
+  await expect(checking).toBeDisabled();
+  await expect(checking).toBeFocused();
+  await expect(page.locator('.approval-card')).toHaveAttribute('aria-busy', 'true');
+  await expect.poll(() => checks).toBe(2);
+  await checking.press('Enter');
+  releaseCheck();
+  await statusRead;
+  await expect(check).toBeEnabled();
+  await expect(check).toBeFocused();
+  await expect(page.locator('.approval-feedback [role="status"]')).toHaveText('结果仍未确认，可以稍后再检查。');
+  await expect(page.locator('.approval-card')).toHaveAttribute('aria-busy', 'false');
+  expect(checks).toBe(2);
+  expect(await page.evaluate(() => window.approvalDocument)).toBe('same-document');
+  await expect(prompt).toHaveValue('Keep this draft while checking');
+  await expect(page.locator('.approval-card.is-uncertain')).toBeVisible();
+  await expect(page.locator('[data-approval-action="accept"]')).toBeDisabled();
   expect(requests).toBe(1);
   await page.evaluate(async () => {
     await fetch('/__test/turn-event', { method: 'POST', headers: { Authorization: `Bearer ${localStorage.getItem('codexWebToken')}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ turnId: 'turn_browser_active', type: 'approval.resolved', approvalId: 'approval_browser_fixture', decision: 'accepted' }) });
   });
-  await expect(page.getByText('审批是否送达尚未确认。请刷新会话后再处理。', { exact: true })).toBeHidden();
+  await expect(page.locator('.approval-card.is-resolved')).toBeVisible();
+  await expect(check).toHaveCount(0);
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   expect(requests).toBe(1);
+});
+
+test('an expired approval keeps its feedback and status check in the card', async ({ page }) => {
+  let decisions = 0;
+  await page.route('**/api/approvals/approval_browser_fixture/*', route => {
+    decisions++;
+    return route.fulfill({ status: 409, json: { error: 'approval_not_found', message: 'Expired approval' } });
+  });
+  await openApproval(page);
+  await page.locator('[data-approval-action="accept"]').click();
+  const approval = page.locator('.approval-card.is-expired');
+  await expect(approval.getByRole('status')).toHaveText('Approval no longer available');
+  const check = approval.getByRole('button', { name: 'Check approval status' });
+  await expect(check).toBeVisible();
+  await expect(approval.locator('[data-approval-action]')).toHaveCount(0);
+  await expect(page.locator('.composer-error')).toHaveCount(0);
+  await page.route('**/api/sessions/session_browser_fixture/status', route => route.fulfill({ json: {
+    session: { id: 'session_browser_fixture', activeTurnId: null, latestTurn: { id: 'turn_browser_active', status: 'completed' } },
+  } }));
+  await check.focus();
+  await check.press('Enter');
+  await expect(check).toHaveCount(0);
+  await expect(approval.getByRole('status')).toBeFocused();
+  expect(decisions).toBe(1);
 });
 
 test('a late approval failure cannot update another session', async ({ page }) => {
@@ -66,7 +131,7 @@ test('a late approval failure cannot update another session', async ({ page }) =
   await page.locator('button[data-session-id="session_browser_history"]').click();
   release();
   await expect(page.locator('#timeline')).not.toContainText('Old approval expired');
-  await expect(page.getByText('This approval is no longer available. Refresh the session.', { exact: true })).toBeHidden();
+  await expect(page.locator('.approval-card.is-expired')).toHaveCount(0);
 });
 
 test('execution observation loss retains the draft and active turn until official progress resumes', async ({ page }) => {

@@ -41,7 +41,7 @@ test('admin console stays usable across desktop and mobile layouts', async ({ pa
   await page.locator('[data-admin-add="project"]').click();
   await expect(page.locator('#admin-project-form')).toBeVisible();
   await page.locator('#admin-project-edit-cancel').click();
-  await expect(page.getByRole('heading', { name: 'Configured Projects' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Project Management', exact: true })).toBeVisible();
   await page.screenshot({
     path: `/tmp/codex-web-admin-projects-${testInfo.project.name}.png`,
     fullPage: true,
@@ -60,6 +60,8 @@ test('admin console stays usable across desktop and mobile layouts', async ({ pa
 
   await navigateAdmin(page, 'sessions');
   await expect(page.locator('button[data-admin-page="sessions"]')).toHaveAttribute('aria-current', 'page');
+  await expect(page.locator('#admin-session-user-filter')).toBeHidden();
+  await page.locator('.admin-filter-disclosure summary').click();
   await expect(page.locator('#admin-session-user-filter')).toBeVisible();
 
   await page.locator('[data-admin-session-id="session_admin_fixture_1"]').click();

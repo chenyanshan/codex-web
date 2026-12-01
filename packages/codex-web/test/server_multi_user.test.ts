@@ -4307,14 +4307,94 @@ test('trusted-team directory pages use partial indexing and invalidate scoped pr
     const request = async (query = '') => (await fetch(`${server.baseUrl}/api/sessions${query}`, { headers: { Authorization: 'Bearer alice' } })).json();
     const first = await request();
     assert.equal(first.indexing, true); assert.equal(first.nextCursor, null); assert.equal(first.items.length, 1);
+    assert.equal(first.window, null);
     const reads = titleReads;
     const warm = await request();
     assert.equal(warm.items.length, 1); assert.equal(titleReads, reads);
-    assert.equal((await request('?q=Find')).items.length, 1);
+    const completed = await request('?q=Find');
+    assert.equal(completed.items.length, 1);
+    assert.equal(completed.window.size, 30);
     assert.deepEqual(directoryCalls, [false, false, true]);
     await identityStore.upsertRole({ id: 'role_user', name: 'User', isAdmin: false, projectGrants: [] });
     assert.equal((await request()).items.length, 0);
   } finally { await server.stop(); }
+});
+
+test('a directory window rechecks principal and grants after a slow provider read', async (t) => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-web-session-window-'));
+  t.after(() => fs.rm(stateDir, { recursive: true, force: true }));
+  const identityStore = await createIdentityStore();
+  const role = {
+    id: 'role_user', name: 'User', isAdmin: true,
+    projectGrants: [{ projectId: 'project_allowed', canRead: true, canCreate: true, canWrite: true }],
+  };
+  await identityStore.upsertRole(role);
+  await identityStore.upsertSession({
+    id: 'app_older', codexThreadId: 'thread_older', ownerUserId: 'user_alice', projectId: 'project_denied',
+    createdAt: '2026-05-27T00:00:00.000Z', updatedAt: '2026-05-27T00:00:00.000Z',
+  });
+  const auth = new HybridAuthStore({
+    legacyAuth: new AuthStore({ authPath: path.join(stateDir, 'auth.json') }),
+    identityStore,
+  });
+  const { token } = await auth.login({ username: 'alice', password: 'alice-password', deviceName: 'phone' });
+  const { token: adminToken } = await auth.login({ username: 'admin', password: 'admin-password', deviceName: 'other' });
+  const sessions = [
+    { id: 'thread_alice', listOrderAt: 3, title: 'Allowed', settings: {} },
+    { id: 'thread_bob', listOrderAt: 2, title: 'Other owner', settings: {} },
+    { id: 'thread_older', listOrderAt: 1, title: 'Revoked row', settings: {} },
+  ];
+  let gate: Promise<void> | null = null;
+  let entered = () => {};
+  const completeRequests: boolean[] = [];
+  const server = createCodexWebServer({
+    auth, identityStore, config: createConfig({ stateDir }),
+    runtime: {
+      ...runtimeStub(),
+      listSessionDirectory: async ({ complete }: { complete: boolean }) => {
+        completeRequests.push(complete);
+        entered();
+        if (gate) await gate;
+        return { items: sessions, complete: true };
+      },
+    } as any,
+  });
+  await server.start();
+  const request = (query: string, bearer = token) => fetch(`${server.baseUrl}/api/sessions?${query}`, {
+    headers: { Authorization: `Bearer ${bearer}` },
+  });
+  try {
+    const head = await (await request('limit=1')).json();
+    const olderQuery = `limit=1&window=${encodeURIComponent(head.window.olderCursor)}`;
+    const older = await (await request(olderQuery)).json();
+    assert.deepEqual(older.items.map((row: { id: string }) => row.id), ['app_older']);
+    assert.equal(older.totalCount, 2);
+    assert.equal(typeof older.window.newerCursor, 'string');
+    assert.equal((await request(olderQuery, adminToken)).status, 400);
+    assert.equal((await request(`${olderQuery}&projectId=project_allowed`)).status, 400);
+
+    let release!: () => void;
+    gate = new Promise(resolve => { release = resolve; });
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
+    const refresh = request(`limit=1&window=${encodeURIComponent(older.window.startCursor)}&anchor=app_older`);
+    await waiting;
+    try {
+      await identityStore.upsertRole({ ...role, isAdmin: false });
+    } finally {
+      release();
+    }
+    const response = await refresh;
+    assert.equal(response.status, 200);
+    const clean = await response.json();
+    assert.deepEqual(clean.items.map((row: { id: string }) => row.id), ['app_alice']);
+    assert.equal(clean.window.anchorFound, false);
+    assert.equal(clean.totalCount, 1);
+    assert.notEqual(clean.accessRevision, older.accessRevision);
+    assert.equal(typeof clean.accessRevision, 'string');
+    assert.deepEqual(completeRequests, [false, true, true, true, true]);
+  } finally {
+    await server.stop();
+  }
 });
 
 test('rename capability follows session write access in list/status/timeline and rejects other owners, observers and archives', async () => {

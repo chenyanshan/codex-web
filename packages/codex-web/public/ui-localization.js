@@ -21,8 +21,9 @@
     function formatShortDateTime(timestamp) { return formatDate(timestamp, true); }
 function translateUi(key, language = state.language, params = {}) {
   const source = String(key || '');
-  const dictionary = UI_TRANSLATIONS[normalizeLanguage(language)] || {};
-  const template = dictionary[source] || source;
+  const locale = normalizeLanguage(language);
+  const template = UI_TRANSLATIONS[locale]?.[source] || globalScope.CodexWebAdminCopy?.[locale]?.[source]
+    || globalScope.CodexWebOptionalCopy?.[locale]?.[source] || source;
   return Object.entries(params || {}).reduce(
     (text, [name, value]) => text.replaceAll(`{${name}}`, String(value ?? '')),
     template,

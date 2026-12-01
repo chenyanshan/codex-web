@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 
+test.use({ serviceWorkers: 'block' });
 const id = 'session_browser_fixture';
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -110,4 +111,39 @@ test('late rename completion cannot replace the next session and read-only capab
   });
   await expect(page.locator('#settings-drawer-close')).toBeVisible();
   await expect(page.locator('#rename-session-button')).toHaveCount(0);
+});
+
+test('the optional rename editor retries a failed load and respects navigation during a pending import', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop');
+  let assetsRequested = 0;
+  let release;
+  const loading = new Promise(resolve => { release = resolve; });
+  await page.route('**/session-rename.js*', async route => {
+    assetsRequested++;
+    if (assetsRequested === 1) return route.abort('failed');
+    await loading;
+    await route.continue();
+  });
+  await page.goto('/');
+  await page.locator(`button[data-session-id="${id}"]`).click();
+  await page.locator('#settings-toggle').click();
+  await expect(page.locator('#rename-session-button')).toBeVisible();
+  expect(assetsRequested).toBe(0);
+  await page.locator('#rename-session-button').click();
+  await expect(page.getByText('Could not load this view. Try again.', { exact: true })).toBeVisible();
+  await expect(page.locator('#session-name-form')).toHaveCount(0);
+
+  await page.locator('#rename-session-button').click();
+  await expect.poll(() => assetsRequested).toBe(2);
+  try {
+    await page.locator('#settings-drawer-close').click();
+    await page.locator('button[data-session-id="session_browser_idle"]').click();
+    await expect(page.locator('.chat-title-stack .project-title')).toHaveText('Idle quality gate fixture');
+  } finally { release(); }
+  await page.waitForFunction(() => Boolean(globalThis.CodexWebSessionRename));
+  await expect(page.locator('#session-name-form')).toHaveCount(0);
+  await page.locator('#settings-toggle').click();
+  await page.locator('#rename-session-button').click();
+  await expect(page.locator('#session-name-input')).toHaveValue('Idle quality gate fixture');
+  expect(assetsRequested).toBe(2);
 });

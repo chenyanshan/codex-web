@@ -1,6 +1,7 @@
 import type { FileUserInputStore } from './user_input_store.js';
 import type { RuntimeMaintenance } from './runtime_maintenance.js';
-import { CanonicalTimelineStore, type TimelineCheckpoint } from './canonical_timeline.js';
+import { CanonicalTimelineStore, type TimelineCheckpoint, type TimelineProjectionState } from './canonical_timeline.js';
+import { busyHistory, ColdHistoryAdmission } from './cold_history_admission.js';
 import { readRolloutTurnSnapshot, normalizeTurnSnapshotOutputTextContent, needsRolloutFinal } from './compat/rollout_turn_snapshot.js';
 import { normalizeSessionName } from './session_name.js';
 import crypto from 'node:crypto';
@@ -72,6 +73,11 @@ const MAX_THREAD_LIST_PAGES = 10_000;
 const THREAD_SUBSCRIPTION_GRACE_MS = 60_000;
 const THREAD_UNSUBSCRIBE_RETRY_DELAYS_MS = [1_000, 5_000] as const;
 const THREAD_CLOSING_RETRY_DELAYS_MS = [250, 750, 1_500] as const;
+const MAX_HISTORY_PROJECTIONS = 32;
+const MAX_HISTORY_PROJECTION_BYTES = 64 * 1024 * 1024;
+const MAX_HISTORY_READ_SUBSCRIBERS = 32;
+const MAX_PENDING_SETTINGS_WRITES = 32;
+const MAX_SETTINGS_WRITES_PER_SESSION = 4;
 
 interface CodexWebRuntimeLogger {
   debug?: (message: string) => void;
@@ -190,6 +196,7 @@ export interface CodexWebRuntimeClient {
     origin?: 'user' | 'automatic';
     objective?: string | null;
     status?: string | null;
+    turnSettings?: Parameters<CodexAppClient['startThreadGoal']>[0]['turnSettings'];
     onGoalUpdated?: ((goal: ProviderThreadGoal | null) => Promise<void> | void) | null;
     onProgress?: ((progress: any) => Promise<void> | void) | null;
     onWorkEvent?: ((event: ProviderTurnWorkEvent) => Promise<void> | void) | null;
@@ -297,6 +304,7 @@ export interface StartTurnInput {
 }
 
 export interface AppendSessionTimelineEntryInput {
+  clientMessageId?: string;
   id?: string | null;
   role: 'user' | 'assistant' | 'system';
   label?: string | null;
@@ -345,6 +353,31 @@ interface ThreadSubscriptionLease {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
+interface TimelineProjection {
+  version: string;
+  state: TimelineProjectionState;
+  history: Pick<CodexWebSession, 'thread' | 'timeline' | 'firstUserInput' | 'lastUserInput' | 'latestTurn'>;
+  threadBytes: number;
+  bytes: number;
+}
+
+interface TimelineRead {
+  promise: Promise<void>;
+  reconciliations: number;
+  subscribers: Set<TimelineReadSubscriber>;
+}
+
+interface TimelineReadSubscriber {
+  resolve(session: CodexWebSession | null): void;
+  reject(error: unknown): void;
+}
+
+function invalidatedHistoryRead(): Error {
+  return Object.assign(new Error('Codex Web runtime changed while reading session history'), {
+    statusCode: 503, code: 'session_history_runtime_changed', retryable: true,
+  });
+}
+
 export class CodexWebRuntime {
   private readonly lifecycleController = new AbortController();
 
@@ -363,17 +396,19 @@ export class CodexWebRuntime {
     revision: string; items: CodexWebSession[];
   }>();
 
-  private readonly threadScans = new Map<boolean, Promise<ProviderThreadSummary[]>>();
+  private readonly threadScans = new Map<string, Promise<ProviderThreadSummary[]>>();
 
   private readonly directory = new SessionDirectory((args) => this.listProviderThreads(args));
 
-  private readonly cacheMetrics = { historyBuilds: 0, historyHits: 0 };
+  private readonly cacheMetrics = { historyBuilds: 0, historyHits: 0, historyOverlays: 0, historySubscriberRejections: 0 };
 
   diagnostics(): Record<string, unknown> {
-    return { appServer: this.client.diagnostics?.() ?? null, directory: this.directory.diagnostics(), history: { ...this.cacheMetrics, retainedSessions: this.timelineProjections.size } };
+    return { appServer: this.client.diagnostics?.() ?? null, directory: this.directory.diagnostics(), history: {
+      ...this.cacheMetrics, retainedSessions: this.timelineProjections.size, coldReads: this.coldHistory.diagnostics(),
+    } };
   }
 
-  private readonly timelineProjections = new Map<string, { version: string; session: CodexWebSession; bytes: number }>();
+  private readonly timelineProjections = new Map<string, TimelineProjection>();
 
   private readonly timelineWrites = new Map<string, Promise<CodexWebTimelineMessage | null>>();
 
@@ -383,7 +418,10 @@ export class CodexWebRuntime {
 
   private readonly historyRevisions = new Map<string, number>();
 
-  private readonly timelineReads = new Map<string, Promise<CodexWebSession | null>>();
+  private readonly timelineReads = new Map<string, TimelineRead>();
+  private readonly coldHistory = new ColdHistoryAdmission();
+  private readonly unsubscribeTimelineEpochReset: () => void;
+  private timelineReadGeneration = 0;
 
   private readonly businessActivity = new Map<string, { at: number; failed: boolean; interrupted?: boolean; startedAt?: number; latestTurn?: { id: string; status: string } }>();
 
@@ -391,6 +429,9 @@ export class CodexWebRuntime {
 
   private readonly orderWrites = new Map<string, Promise<void>>();
   private readonly settingsStore: CodexWebSessionSettingsStore | null;
+  private readonly settingsWrites = new Map<string, { pending: number; tail: Promise<CodexWebSession | null> }>();
+  private pendingSettingsWrites = 0;
+  private replacingProvider = false;
 
   private readonly canonicalTimeline: CanonicalTimelineStore;
   getTimelineCheckpoint(sessionId: string): TimelineCheckpoint { return this.canonicalTimeline.checkpoint(sessionId); }
@@ -465,6 +506,7 @@ export class CodexWebRuntime {
     this.client.on?.('user_input_request', this.onUserInput);
     this.client.on?.('user_input_updated', this.onUserInput);
     this.eventBus = eventBus;
+    this.unsubscribeTimelineEpochReset = eventBus.subscribeToReset(() => this.coldHistory.cancelAllWaiting(invalidatedHistoryRead()));
     this.defaultCwd = defaultCwd;
     this.settingsStore = settingsStore ?? null;
     this.timelineStore = timelineStore ?? null;
@@ -492,6 +534,7 @@ export class CodexWebRuntime {
   async inspectRuntimeActivity(): Promise<{idle: boolean; reasons: string[]}> {
     const reasons: string[] = [];
     if (this.activeTurns.size || this.activeTurnByThread.size) reasons.push('Active turns');
+    if (this.pendingSettingsWrites) reasons.push('Pending session settings writes');
     if (this.activeGoalThreads.size) reasons.push('Active goals');
     if ((this.client.getPendingApprovals?.() ?? []).length) reasons.push('Pending approvals');
     if ((this.client.listUserInputRequests?.() ?? []).some(q => q.status === 'pending' || q.status === 'delivery_unknown')) reasons.push('Unresolved questions');
@@ -527,28 +570,38 @@ export class CodexWebRuntime {
     return { idle: reasons.length === 0, reasons: [...new Set(reasons)] };
   }
   async applyInstalledRuntime(): Promise<{runningVersion: string | null}> {
+    this.lifecycleSignal.throwIfAborted();
     const activity = await this.inspectRuntimeActivity();
-    if (!activity.idle) throw new Error('Runtime is not idle');
+    this.lifecycleSignal.throwIfAborted();
+    if (!activity.idle || this.pendingSettingsWrites || this.replacingProvider) throw new Error('Runtime is not idle');
     if (!this.client.stop || !this.client.start) throw new Error('Owned app-server restart is unavailable');
-    await this.client.stop();
-    // Old readers may finish after stop; drain their rejected requests before invalidating caches.
-    await this.drainInFlightOperations();
-    for (const lease of this.threadSubscriptionLeases.values()) if (lease.timer) clearTimeout(lease.timer);
-    this.threadSubscriptionLeases.clear();
-    this.threadListSnapshots.clear();
-    this.threadSummaryCachedAt.clear();
-    this.threadSummaries.clear();
-    this.timelineProjections.clear();
-    this.unavailableHistory.clear();
-    this.approvalDecisions.clear();
-    this.approvalToTurn.clear();
-    this.approvalToBatch.clear();
-    this.directory.invalidate();
-    // Even failed initialization invalidates prior RPC identities and stream subscriptions.
-    this.eventBus.resetEpoch();
-    await this.client.start();
-    await Promise.all([this.listModels(), this.readConfigDefaults()]);
-    return { runningVersion: this.runtimeVersionStatus().runningVersion };
+    this.replacingProvider = true;
+    this.timelineReadGeneration += 1;
+    this.coldHistory.cancelAllWaiting(invalidatedHistoryRead());
+    try {
+      await this.client.stop();
+      // Old readers may finish after stop; drain their rejected requests before invalidating caches.
+      await this.drainInFlightOperations();
+      this.lifecycleSignal.throwIfAborted();
+      for (const lease of this.threadSubscriptionLeases.values()) if (lease.timer) clearTimeout(lease.timer);
+      this.threadSubscriptionLeases.clear();
+      this.threadListSnapshots.clear();
+      this.threadSummaryCachedAt.clear();
+      this.threadSummaries.clear();
+      this.timelineProjections.clear();
+      this.unavailableHistory.clear();
+      this.approvalDecisions.clear();
+      this.approvalToTurn.clear();
+      this.approvalToBatch.clear();
+      this.directory.invalidate();
+      // Even failed initialization invalidates prior RPC identities and stream subscriptions.
+      this.eventBus.resetEpoch();
+      await this.client.start();
+      await Promise.all([this.listModels(), this.readConfigDefaults()]);
+      return { runningVersion: this.runtimeVersionStatus().runningVersion };
+    } finally {
+      this.replacingProvider = false;
+    }
   }
 
   private readonly onTurnActivity = (activity: TurnActivitySnapshot): void => {
@@ -627,6 +680,8 @@ export class CodexWebRuntime {
     this.client.off?.('user_input_request', this.onUserInput);
     this.client.off?.('user_input_updated', this.onUserInput);
     this.lifecycleController.abort(new Error('Codex Web runtime stopped'));
+    this.unsubscribeTimelineEpochReset();
+    this.coldHistory.cancelAllWaiting(invalidatedHistoryRead());
     this.directory.stop();
     // Stop the provider first so active turns and paginated reads reject, then
     // drain every in-flight operation before dropping the maps that own them.
@@ -668,13 +723,14 @@ export class CodexWebRuntime {
 
   private async drainInFlightOperations(): Promise<void> {
     await Promise.allSettled([
-      ...this.timelineReads.values(),
+      ...[...this.timelineReads.values()].map((entry) => entry.promise),
       ...this.timelineWrites.values(),
       ...this.threadScans.values(),
       ...this.threadListRefreshes.values(),
       ...this.fallbackLookups.values(),
       ...this.renameWrites.values(),
       ...this.orderWrites.values(),
+      ...[...this.settingsWrites.values()].map((entry) => entry.tail),
       ...[...this.approvalDecisions.values()].map((entry) => entry.promise),
       ...this.activeTurns.values(),
     ]);
@@ -685,6 +741,7 @@ export class CodexWebRuntime {
     this.fallbackLookups.clear();
     this.renameWrites.clear();
     this.orderWrites.clear();
+    this.settingsWrites.clear();
     this.nameChanges.clear();
     this.approvalDecisions.clear();
     this.activeTurns.clear();
@@ -723,45 +780,157 @@ export class CodexWebRuntime {
     return this.readSessionStatus(sessionId, { archived: true });
   }
 
-  /** The provider has no history paging. Reuse a projection until metadata or business events change. */
-  async readSessionTimeline(sessionId: string): Promise<CodexWebSession | null> {
-    const existing = this.timelineReads.get(sessionId);
-    if (existing) return existing;
-    const read = (async () => {
-      const metadata = await this.readSessionMetadata(sessionId);
-      if (!metadata) return null;
-      const localRevision = await this.timelineStore?.revision?.(sessionId) ?? '';
-      let version = `${metadata.updatedAt}:${this.historyRevisions.get(sessionId) ?? 0}:${localRevision}`;
-      const cached = this.timelineProjections.get(sessionId);
-      if (cached?.version === version && cached.session.timelineCheckpoint?.generation === this.canonicalTimeline.checkpoint(sessionId).generation) {
+  /** Timeline entries and provider turns are shared read-only snapshots. Metadata belongs to each read. */
+  async readSessionTimeline(sessionId: string, { signal }: { signal?: AbortSignal } = {}): Promise<CodexWebSession | null> {
+    signal?.throwIfAborted();
+    const generation = this.timelineReadVersion();
+    this.assertTimelineReadCurrent(generation);
+    const key = `${generation}:${sessionId}`;
+    let read = this.timelineReads.get(key);
+    if (!read) {
+      const finish = (deliver: (subscriber: TimelineReadSubscriber) => void) => {
+        if (this.timelineReads.get(key) === entry) this.timelineReads.delete(key);
+        for (const subscriber of entry.subscribers) deliver(subscriber);
+      };
+      const entry: TimelineRead = {
+        reconciliations: 0, subscribers: new Set(),
+        promise: Promise.resolve().then(() => this.readTimelineProjection(sessionId, generation, key, entry))
+          .then(session => finish(subscriber => subscriber.resolve(session)),
+            error => finish(subscriber => subscriber.reject(error))),
+      };
+      this.timelineReads.set(key, entry);
+      read = entry;
+    }
+    const session = await this.subscribeToTimelineRead(key, read, signal);
+    signal?.throwIfAborted();
+    this.assertTimelineReadCurrent(generation);
+    if (!session) return null;
+    const { timeline, thread: { turns, ...threadMetadata }, ...metadata } = session;
+    return { ...structuredClone(metadata), thread: { ...structuredClone(threadMetadata), turns }, timeline };
+  }
+
+  private subscribeToTimelineRead(key: string, read: TimelineRead, signal?: AbortSignal): Promise<CodexWebSession | null> {
+    if (read.subscribers.size >= MAX_HISTORY_READ_SUBSCRIBERS) {
+      this.cacheMetrics.historySubscriberRejections += 1;
+      throw busyHistory();
+    }
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        read.subscribers.delete(subscriber);
+        signal?.removeEventListener('abort', abort);
+      };
+      const subscriber: TimelineReadSubscriber = {
+        resolve: session => { cleanup(); resolve(session); },
+        reject: error => { cleanup(); reject(error); },
+      };
+      const abort = () => {
+        const error = signal?.reason;
+        subscriber.reject(error);
+        if (!read.subscribers.size && this.coldHistory.cancelWaiting(key, error) && this.timelineReads.get(key) === read) {
+          this.timelineReads.delete(key);
+        }
+      };
+      read.subscribers.add(subscriber);
+      signal?.addEventListener('abort', abort, { once: true });
+    });
+  }
+
+  private async readTimelineProjection(sessionId: string, generation: string, key: string, read: TimelineRead): Promise<CodexWebSession | null> {
+    const assertCurrent = () => {
+      this.assertTimelineReadCurrent(generation);
+      if (read.subscribers.size) return;
+      if (this.timelineReads.get(key) === read) this.timelineReads.delete(key);
+      throw new DOMException('Session history read was cancelled.', 'AbortError');
+    };
+    assertCurrent();
+    const metadata = await this.readSessionMetadata(sessionId);
+    assertCurrent();
+    let localRevision = metadata ? await this.timelineStore?.revision?.(sessionId) ?? '' : '';
+    assertCurrent();
+    if (!metadata) {
+      this.timelineProjections.delete(sessionId);
+      return null;
+    }
+    const historyRevision = this.historyRevisions.get(sessionId) ?? 0;
+    const version = (updatedAt: number | null, revision: number) => `${generation}:${updatedAt}:${revision}:${localRevision}`;
+    const cached = this.timelineProjections.get(sessionId);
+    const state = cached && this.canonicalTimeline.projectionState(sessionId);
+    if (cached && state && cached.version === version(metadata.updatedAt, historyRevision) && !this.unavailableHistory.has(sessionId)
+      && cached.state.generation === state.generation && cached.state.historyDigest === state.historyDigest) {
+      if (cached.state.revision === state.revision) {
         this.cacheMetrics.historyHits += 1;
-        const checkpoint = this.canonicalTimeline.checkpoint(sessionId);
-        const latest = new Map(this.canonicalTimeline.list(sessionId).map(item => [item.id, item]));
-        const timeline = cached.session.timeline.map(item => {
-          const current = latest.get(item.id); latest.delete(item.id);
-          return current ?? item;
-        });
-        timeline.push(...latest.values());
-        timeline.sort((left, right) => (left.timeline?.position ?? 0) - (right.timeline?.position ?? 0));
-        return { ...metadata, latestTurn: metadata.latestTurn ?? cached.session.latestTurn,
-          thread: cached.session.thread, timeline, timelineCheckpoint: checkpoint };
+        return sessionFromTimelineProjection(metadata, cached.history, state);
       }
-      this.cacheMetrics.historyBuilds += 1;
-      const session = await this.readSession(sessionId);
-      if (session?.historyUnavailable) throw Object.assign(new Error('This Codex provider cannot read this session history yet.'), { code: 'history_unavailable' });
-      if (session) {
-        version = `${metadata.updatedAt}:${this.historyRevisions.get(sessionId) ?? 0}:${localRevision}`;
-        this.timelineProjections.delete(sessionId);
-        const bytes = Buffer.byteLength(JSON.stringify({ thread: session.thread, timeline: session.timeline }));
-        if (bytes <= 64 * 1024 * 1024) this.timelineProjections.set(sessionId, { version, session, bytes });
-        while (this.timelineProjections.size > 32 || [...this.timelineProjections.values()].reduce((sum, item) => sum + item.bytes, 0) > 64 * 1024 * 1024) {
-          this.timelineProjections.delete(this.timelineProjections.keys().next().value!);
+      if (cached.state.revision < state.revision) {
+        // Live writes advance the revision. Reuse out-of-retention history and replace the retained rows.
+        const timeline = mergeCanonicalTimeline(cached.history.timeline, this.canonicalTimeline.list(sessionId));
+        if (sameTimelineCheckpoint(state, this.canonicalTimeline.projectionState(sessionId))) {
+          this.cacheMetrics.historyOverlays += 1;
+          const history = { ...cached.history, timeline: freezeHistory(timeline) };
+          this.rememberTimelineProjection(sessionId, { version: cached.version, state, history, threadBytes: cached.threadBytes });
+          return sessionFromTimelineProjection(metadata, history, state);
         }
       }
-      return session;
-    })().finally(() => this.timelineReads.delete(sessionId));
-    this.timelineReads.set(sessionId, read);
-    return read;
+    }
+
+    return this.coldHistory.run(key, async (wasQueued) => {
+      assertCurrent();
+      if (wasQueued) {
+        localRevision = await this.timelineStore?.revision?.(sessionId) ?? '';
+        assertCurrent();
+      }
+      const buildRevision = this.historyRevisions.get(sessionId) ?? 0;
+      this.timelineProjections.delete(sessionId);
+      this.cacheMetrics.historyBuilds += 1;
+      let session: CodexWebSession | null;
+      try {
+        session = await this.readSessionDetail(sessionId, assertCurrent);
+      } finally {
+        assertCurrent();
+      }
+      if (session?.historyUnavailable) throw Object.assign(new Error('This Codex provider cannot read this session history yet.'), { code: 'history_unavailable' });
+      if (!session) return null;
+      const { turns, ...threadMetadata } = session.thread;
+      const history = {
+        thread: { ...structuredClone(threadMetadata), turns: freezeHistory(structuredClone(turns)) },
+        timeline: freezeHistory(session.timeline),
+        firstUserInput: session.firstUserInput,
+        lastUserInput: session.lastUserInput,
+        latestTurn: session.latestTurn && { ...session.latestTurn },
+      };
+      const current = this.canonicalTimeline.projectionState(sessionId);
+      if (current && sameTimelineCheckpoint(current, session.timelineCheckpoint)
+        && buildRevision === (this.historyRevisions.get(sessionId) ?? 0)
+        && read.reconciliations === 1) {
+        const threadBytes = serializedThreadBytes(history.thread);
+        this.rememberTimelineProjection(sessionId, { version: version(session.updatedAt, buildRevision), state: current, history, threadBytes });
+      }
+      return { ...session, ...history };
+    });
+  }
+
+  private timelineReadVersion(): string {
+    return `${this.eventBus.epoch}:${this.timelineReadGeneration}`;
+  }
+
+  private assertTimelineReadCurrent(generation: string): void {
+    if (this.stopping || this.replacingProvider || generation !== this.timelineReadVersion()) throw invalidatedHistoryRead();
+  }
+
+  private rememberTimelineProjection(sessionId: string, projection: Omit<TimelineProjection, 'bytes'>): void {
+    this.timelineProjections.delete(sessionId);
+    const remaining = MAX_HISTORY_PROJECTION_BYTES - projection.threadBytes;
+    if (remaining < 2) return;
+    const bytes = projection.threadBytes + serializedHistoryBytes(projection.history.timeline, remaining);
+    if (bytes > MAX_HISTORY_PROJECTION_BYTES) return;
+    let total = bytes;
+    for (const item of this.timelineProjections.values()) total += item.bytes;
+    this.timelineProjections.set(sessionId, { ...projection, bytes });
+    for (const [id, item] of this.timelineProjections) {
+      if (this.timelineProjections.size <= MAX_HISTORY_PROJECTIONS && total <= MAX_HISTORY_PROJECTION_BYTES) break;
+      this.timelineProjections.delete(id);
+      total -= item.bytes;
+    }
   }
 
   private async readCompleteThreadList(archived: boolean): Promise<ProviderThreadSummary[]> {
@@ -798,20 +967,23 @@ export class CodexWebRuntime {
   }
 
   private scanCompleteThreadList(archived: boolean): Promise<ProviderThreadSummary[]> {
-    const pending = this.threadScans.get(archived);
+    const generation = this.timelineReadVersion();
+    const key = `${generation}:${archived}`;
+    const pending = this.threadScans.get(key);
     if (pending) return pending;
-    const scan = this.scanThreadPages(archived).finally(() => this.threadScans.delete(archived));
-    this.threadScans.set(archived, scan);
+    const scan = this.scanThreadPages(archived, generation).finally(() => this.threadScans.delete(key));
+    this.threadScans.set(key, scan);
     return scan;
   }
 
-  private async scanThreadPages(archived: boolean): Promise<ProviderThreadSummary[]> {
+  private async scanThreadPages(archived: boolean, generation: string): Promise<ProviderThreadSummary[]> {
     const threads: ProviderThreadSummary[] = [];
     const threadIds = new Set<string>();
     const seenCursors = new Set<string>();
     let cursor: string | null = null;
     let pageCount = 0;
     do {
+      if (cursor) this.assertTimelineReadCurrent(generation);
       const result = await this.listProviderThreads({
         limit: THREAD_LIST_PAGE_SIZE,
         cursor,
@@ -932,16 +1104,23 @@ export class CodexWebRuntime {
   }
 
   async readSession(sessionId: string): Promise<CodexWebSession | null> {
+    return this.readSessionDetail(sessionId);
+  }
+
+  private async readSessionDetail(sessionId: string, assertCurrent?: () => void): Promise<CodexWebSession | null> {
     const readCheckpoint = this.canonicalTimeline.checkpoint(sessionId);
-    const thread = await this.readThreadSummary(sessionId);
+    const thread = await this.readThreadSummary(sessionId, assertCurrent);
+    assertCurrent?.();
     if (!thread) {
-      const archivedThread = await this.readArchivedThreadSummary(sessionId);
-      return archivedThread ? await this.toSession(archivedThread, readCheckpoint) : null;
+      const archivedThread = await this.readArchivedThreadSummary(sessionId, assertCurrent);
+      assertCurrent?.();
+      return archivedThread ? await this.toSession(archivedThread, readCheckpoint, assertCurrent) : null;
     }
     this.replayPendingApprovals(sessionId);
-    const session = await this.toSession(thread, readCheckpoint);
+    const session = await this.toSession(thread, readCheckpoint, assertCurrent);
+    assertCurrent?.();
     this.observeRecoveredTurn(session);
-    return this.withThreadGoal(session);
+    return this.withThreadGoal(session, assertCurrent);
   }
 
   async readTurnSnapshot(sessionId: string, turnId: string): Promise<CodexWebTurnSnapshot | null> {
@@ -979,12 +1158,8 @@ export class CodexWebRuntime {
     await this.primeSessionSettingsCache();
     const cachedThread = this.threadSummaries.get(sessionId) ?? null;
     const cachedAt = this.threadSummaryCachedAt.get(sessionId) ?? 0;
-    let thread = cachedThread && Date.now() - cachedAt <= SESSION_STATUS_SUMMARY_CACHE_MS
-      ? cachedThread
-      : null;
-    if (!thread) {
-      thread = await this.readTurnFreeThreadSummary(sessionId);
-    }
+    const useCachedThread = cachedThread !== null && Date.now() - cachedAt <= SESSION_STATUS_SUMMARY_CACHE_MS;
+    let thread = useCachedThread ? cachedThread : await this.readTurnFreeThreadSummary(sessionId);
     if (!thread && options.archived === true) {
       thread = await this.readArchivedThreadSummary(sessionId);
     }
@@ -994,7 +1169,8 @@ export class CodexWebRuntime {
       return null;
     }
     this.replayPendingApprovals(sessionId);
-    const summary = await this.toSessionSummary(thread);
+    // Reading a cached summary must not extend the provider freshness window.
+    const summary = await this.toSessionSummary(thread, !useCachedThread);
     return { ...summary, turnActivity: this.getTurnActivity(sessionId, summary.activeTurnId ?? undefined),
       userInputRequests: this.listUserInputRequests(sessionId) };
   }
@@ -1057,13 +1233,32 @@ export class CodexWebRuntime {
     sessionId: string,
     patch: UpdateSessionSettingsInput,
   ): Promise<CodexWebSession | null> {
-    const thread = await this.readThreadSummary(sessionId);
-    if (!thread) {
-      return null;
+    this.lifecycleSignal.throwIfAborted();
+    const entry = this.settingsWrites.get(sessionId) ?? { pending: 0, tail: Promise.resolve(null) };
+    if (this.replacingProvider || this.pendingSettingsWrites >= MAX_PENDING_SETTINGS_WRITES
+      || entry.pending >= MAX_SETTINGS_WRITES_PER_SESSION) {
+      throw Object.assign(new Error('Session settings are busy. Try again.'), { statusCode: 503, code: 'session_settings_busy' });
     }
-    const nextSettings = await this.mergeSettings(sessionId, patch);
-    await this.persistSessionSettings(sessionId, nextSettings);
-    return await this.toSession(thread);
+    entry.pending += 1;
+    this.pendingSettingsWrites += 1;
+    // A browser timeout can leave an earlier write waiting for the provider.
+    // Set the order before that read so a retry cannot commit ahead of it.
+    entry.tail = entry.tail.catch(() => null).then(async () => {
+      this.lifecycleSignal.throwIfAborted();
+      const thread = await this.readThreadSummary(sessionId);
+      this.lifecycleSignal.throwIfAborted();
+      if (!thread) return null;
+      const nextSettings = await this.mergeSettings(sessionId, patch);
+      this.lifecycleSignal.throwIfAborted();
+      await this.persistSessionSettings(sessionId, nextSettings);
+      this.lifecycleSignal.throwIfAborted();
+      return this.toSession(thread);
+    }).finally(() => {
+      this.pendingSettingsWrites -= 1;
+      if (--entry.pending === 0) this.settingsWrites.delete(sessionId);
+    });
+    this.settingsWrites.set(sessionId, entry);
+    return entry.tail;
   }
 
   async archiveSession(sessionId: string): Promise<boolean> {
@@ -1207,6 +1402,9 @@ export class CodexWebRuntime {
       : this.startTurnAdmitted(sessionId, input);
   }
   private async startTurnAdmitted(sessionId: string, input: StartTurnInput): Promise<CodexWebStartTurnResult> {
+    input = { ...input, developerInstructions: [input.developerInstructions,
+      'For downloadable output files, prefer artifacts/ within the current project and return explicit Markdown file links. The project uploads/ directory is reserved for managed user attachments; do not put generated output there or guess a user subdirectory. If an existing output there cannot be opened, copy only the requested file to artifacts/ without deleting the original or overwriting different content, then link the copy.',
+    ].filter(Boolean).join('\n\n') };
     const session = await this.readSession(sessionId);
     if (!session) {
       throw new Error(`Unknown session: ${sessionId}`);
@@ -1216,7 +1414,7 @@ export class CodexWebRuntime {
     if (helpCommand) {
       await this.ensureThreadReadyForTurn(sessionId, input.runtimeEnv);
       const result = createHelpCommandResult();
-      await this.appendCommandTimeline(sessionId, input.text, result.command, timelineMessagesFromThread(session.thread));
+      await this.appendCommandTimeline(sessionId, input.text, result.command, timelineMessagesFromThread(session.thread), input.clientMessageId);
       await this.recordAcceptedInstruction(sessionId);
       return {
         ...result,
@@ -1230,13 +1428,14 @@ export class CodexWebRuntime {
         if (conflictingTurnId) {
           throw createTurnConflictError(sessionId, conflictingTurnId);
         }
+        await this.persistSessionSettings(sessionId, await this.mergeSettings(sessionId, input.settings));
       }
       await this.ensureThreadReadyForTurn(sessionId, input.runtimeEnv, input.developerInstructions);
       if (goalCommand.action === 'set' || goalCommand.action === 'resume') {
-        return this.startGoalCommandTurn(session, input.text, goalCommand);
+        return this.startGoalCommandTurn(session, input, goalCommand, await this.getSessionSettings(sessionId));
       }
       const result = await this.handleGoalCommand(sessionId, goalCommand);
-      await this.appendCommandTimeline(sessionId, input.text, result.command, timelineMessagesFromThread(session.thread));
+      await this.appendCommandTimeline(sessionId, input.text, result.command, timelineMessagesFromThread(session.thread), input.clientMessageId);
       await this.recordAcceptedInstruction(sessionId);
       return {
         ...result,
@@ -1447,8 +1646,9 @@ export class CodexWebRuntime {
 
   private startGoalCommandTurn(
     session: CodexWebSession,
-    inputText: string,
+    input: StartTurnInput,
     command: ParsedGoalSlashCommand,
+    settings: CodexWebStoredSessionSettings,
   ): Promise<CodexWebStartTurnResult> {
     let commandResult: CodexWebCommandResult | null = null;
     const action = command.action === 'resume' ? 'resume' : 'set';
@@ -1466,6 +1666,17 @@ export class CodexWebRuntime {
         origin: 'user',
         objective: action === 'set' ? command.objective : null,
         status: 'active',
+        turnSettings: {
+          cwd: session.cwd ?? this.defaultCwd,
+          model: settings.model,
+          effort: settings.reasoningEffort,
+          serviceTier: settings.serviceTier,
+          personality: settings.personality ?? null,
+          sandboxMode: settings.sandboxMode ?? 'danger-full-access',
+          approvalPolicy: settings.approvalPolicy ?? 'never',
+          collaborationMode: settings.collaborationMode ?? 'default',
+          developerInstructions: input.developerInstructions ?? '',
+        },
         onGoalUpdated: async (goal) => {
           this.rememberThreadGoal(session.id, goal);
           commandResult = createGoalCommandResult({
@@ -1477,9 +1688,10 @@ export class CodexWebRuntime {
           });
           await this.appendCommandTimeline(
             session.id,
-            inputText,
+            input.text,
             commandResult.command,
             timelineMessagesFromThread(session.thread),
+            input.clientMessageId,
           );
         },
         ...callbacks,
@@ -1990,17 +2202,19 @@ export class CodexWebRuntime {
     return thread;
   }
 
-  private async readThreadSummary(threadId: string): Promise<ProviderThreadSummary | null> {
+  private async readThreadSummary(threadId: string, assertCurrent?: () => void): Promise<ProviderThreadSummary | null> {
     try {
       const thread = await this.readProviderThread(threadId, true);
+      assertCurrent?.();
       if (thread) {
         this.unavailableHistory.delete(threadId);
         return thread;
       }
-      return this.resumeAndReadThread(threadId);
+      return this.resumeAndReadThread(threadId, assertCurrent);
     } catch (error) {
+      assertCurrent?.();
       if (isMissingThreadError(error)) {
-        return this.resumeAndReadThread(threadId);
+        return this.resumeAndReadThread(threadId, assertCurrent);
       }
       if (!isIncludeTurnsRetryableError(error)) {
         throw error;
@@ -2009,10 +2223,12 @@ export class CodexWebRuntime {
       while (this.unavailableHistory.size > 1_000) this.unavailableHistory.delete(this.unavailableHistory.values().next().value!);
       try {
         const thread = await this.readProviderThread(threadId, false);
+        assertCurrent?.();
         if (thread) {
           return thread;
         }
       } catch (fallbackError) {
+        assertCurrent?.();
         if (!isListTurnsUnsupportedError(fallbackError)) {
           throw fallbackError;
         }
@@ -2022,14 +2238,17 @@ export class CodexWebRuntime {
   }
 
   private findThreadSummaryInList(threadId: string): Promise<ProviderThreadSummary | null> {
-    const existing = this.fallbackLookups.get(threadId);
+    const generation = this.timelineReadVersion();
+    const key = `${generation}:${threadId}`;
+    const existing = this.fallbackLookups.get(key);
     if (existing) return existing;
-    const lookup = this.lookupThreadSummaryInList(threadId).finally(() => this.fallbackLookups.delete(threadId));
-    this.fallbackLookups.set(threadId, lookup);
+    const lookup = this.lookupThreadSummaryInList(threadId, generation).finally(() => this.fallbackLookups.delete(key));
+    this.fallbackLookups.set(key, lookup);
     return lookup;
   }
 
-  private async lookupThreadSummaryInList(threadId: string): Promise<ProviderThreadSummary | null> {
+  private async lookupThreadSummaryInList(threadId: string, generation: string): Promise<ProviderThreadSummary | null> {
+    this.assertTimelineReadCurrent(generation);
     for (const archived of [false, true]) {
       const key = archived ? 'archived' : 'active';
       const cached = this.threadListSnapshots.get(key);
@@ -2037,6 +2256,7 @@ export class CodexWebRuntime {
       if (found && Date.now() - cached!.cachedAt <= THREAD_LIST_SNAPSHOT_CACHE_MS) return found;
       // Do not use stale-on-error list semantics here: a failed lookup is not deletion.
       const threads = await this.scanCompleteThreadList(archived);
+      this.assertTimelineReadCurrent(generation);
       this.threadListSnapshots.set(key, { threads, cachedAt: Date.now() });
       const thread = threads.find((item) => item.threadId === threadId);
       if (thread) return thread;
@@ -2044,13 +2264,15 @@ export class CodexWebRuntime {
     return null;
   }
 
-  private async resumeAndReadThread(threadId: string): Promise<ProviderThreadSummary | null> {
+  private async resumeAndReadThread(threadId: string, assertCurrent?: () => void): Promise<ProviderThreadSummary | null> {
     if (typeof this.client.resumeThread !== 'function') {
       return null;
     }
     try {
-      await this.resumeThreadWithSessionSettings(threadId);
+      await this.resumeThreadWithSessionSettings(threadId, undefined, undefined, assertCurrent);
+      assertCurrent?.();
     } catch (error) {
+      assertCurrent?.();
       if (isMissingThreadError(error)) {
         return null;
       }
@@ -2058,8 +2280,11 @@ export class CodexWebRuntime {
         this.unavailableHistory.add(threadId);
       while (this.unavailableHistory.size > 1_000) this.unavailableHistory.delete(this.unavailableHistory.values().next().value!);
         try {
-          return await this.readProviderThread(threadId, false);
+          const thread = await this.readProviderThread(threadId, false);
+          assertCurrent?.();
+          return thread;
         } catch (fallbackError) {
+          assertCurrent?.();
           if (!isListTurnsUnsupportedError(fallbackError)) {
             throw fallbackError;
           }
@@ -2070,11 +2295,13 @@ export class CodexWebRuntime {
     }
     try {
       const thread = await this.readProviderThread(threadId, true);
+      assertCurrent?.();
       if (thread) {
         this.unavailableHistory.delete(threadId);
         return thread;
       }
     } catch (error) {
+      assertCurrent?.();
       if (isMissingThreadError(error)) {
         return null;
       }
@@ -2083,8 +2310,11 @@ export class CodexWebRuntime {
       }
     }
     try {
-      return await this.readProviderThread(threadId, false);
+      const thread = await this.readProviderThread(threadId, false);
+      assertCurrent?.();
+      return thread;
     } catch (error) {
+      assertCurrent?.();
       if (!isListTurnsUnsupportedError(error)) {
         throw error;
       }
@@ -2092,7 +2322,7 @@ export class CodexWebRuntime {
     }
   }
 
-  private async readArchivedThreadSummary(threadId: string): Promise<ProviderThreadSummary | null> {
+  private async readArchivedThreadSummary(threadId: string, assertCurrent?: () => void): Promise<ProviderThreadSummary | null> {
     const archivedDir = path.join(resolveCodexHome(), 'archived_sessions');
     let fileNames: string[] = [];
     try {
@@ -2106,6 +2336,7 @@ export class CodexWebRuntime {
       ...fileNames.filter((name) => !name.includes(threadId)),
     ];
     for (const fileName of prioritized) {
+      assertCurrent?.();
       const thread = await readArchivedThreadFromFile(path.join(archivedDir, fileName), threadId);
       if (thread) {
         return thread;
@@ -2136,11 +2367,13 @@ export class CodexWebRuntime {
     threadId: string,
     runtimeEnv: Record<string, string | null> | undefined = undefined,
     developerInstructions: string | undefined = undefined,
+    assertCurrent?: () => void,
   ): Promise<void> {
     if (typeof this.client.resumeThread !== 'function') {
       return;
     }
     const settings = await this.getSessionSettings(threadId);
+    assertCurrent?.();
     const permissions = resolveResumePermissions(settings);
     let resumed: unknown;
     for (let attempt = 0; ; attempt += 1) {
@@ -2154,6 +2387,7 @@ export class CodexWebRuntime {
         });
         break;
       } catch (error) {
+        assertCurrent?.();
         const retryDelay = this.threadClosingRetryDelaysMs[attempt];
         if (isListTurnsUnsupportedError(error)) {
           return;
@@ -2167,11 +2401,13 @@ export class CodexWebRuntime {
           retryDelayMs: retryDelay,
         });
         await waitForDelay(retryDelay);
+        assertCurrent?.();
         if (this.stopping) {
           throw new Error('Codex Web runtime stopped while waiting to resume a thread');
         }
       }
     }
+    assertCurrent?.();
     this.retainThreadSubscription(threadId);
     this.scheduleThreadSubscriptionRelease(threadId);
     const effectiveSettings = mergeEffectiveModelSettings(settings, resumed);
@@ -2180,18 +2416,26 @@ export class CodexWebRuntime {
     }
   }
 
-  private async toSession(thread: ProviderThreadSummary, readCheckpoint?: TimelineCheckpoint): Promise<CodexWebSession> {
+  private async toSession(thread: ProviderThreadSummary, readCheckpoint?: TimelineCheckpoint, assertCurrent?: () => void): Promise<CodexWebSession> {
     const nameRevision = this.nameRevision;
     await this.timelineWrites.get(thread.threadId);
+    assertCurrent?.();
     this.rememberThreadSummary(thread);
     this.rememberThreadTurns(thread);
     const current = await this.ensureSessionListOrder(thread);
+    assertCurrent?.();
     thread = this.applyThreadName(thread, nameRevision);
     this.rememberThreadSummary(thread);
     const updatedAt = thread.updatedAt ?? null;
     const inputSummary = summarizeSessionInputs(thread);
     const activeTurnId = this.activeTurnIdForThread(thread.threadId, thread);
-    const canonical = this.canonicalTimeline.reconcile(thread.threadId, composeSessionTimeline(thread, (await this.timelineStore?.list(thread.threadId)) ?? []), readCheckpoint, new Set((thread.turns ?? []).filter(turn => isSuccessTurnStatus(turn.status) || isFailureTurnStatus(turn.status)).map(turn => turn.id)), new Set((thread.turns ?? []).filter(turn => isActiveTurnStatus(turn.status)).map(turn => turn.id)));
+    const localTimeline = await this.timelineStore?.list(thread.threadId) ?? [];
+    assertCurrent?.();
+    const canonical = this.canonicalTimeline.reconcile(thread.threadId, composeSessionTimeline(thread, localTimeline), readCheckpoint, new Set((thread.turns ?? []).filter(turn => isSuccessTurnStatus(turn.status) || isFailureTurnStatus(turn.status)).map(turn => turn.id)), new Set((thread.turns ?? []).filter(turn => isActiveTurnStatus(turn.status)).map(turn => turn.id)));
+    // The provider can change turn metadata used for visibility without changing the canonical messages.
+    this.timelineProjections.delete(thread.threadId);
+    const timelineRead = this.timelineReads.get(`${this.timelineReadVersion()}:${thread.threadId}`);
+    if (timelineRead) timelineRead.reconciliations += 1;
     return {
       id: thread.threadId,
       cwd: thread.cwd,
@@ -2226,13 +2470,13 @@ export class CodexWebRuntime {
     };
   }
 
-  private async toSessionSummary(thread: ProviderThreadSummary): Promise<CodexWebSession> {
+  private async toSessionSummary(thread: ProviderThreadSummary, cacheThread = true): Promise<CodexWebSession> {
     const nameRevision = this.nameRevision;
-    this.rememberThreadSummary(thread);
+    if (cacheThread) this.rememberThreadSummary(thread);
     this.rememberThreadTurns(thread);
     const current = await this.ensureSessionListOrder(thread);
     thread = this.applyThreadName(thread, nameRevision);
-    this.rememberThreadSummary(thread);
+    if (cacheThread) this.rememberThreadSummary(thread);
     const updatedAt = thread.updatedAt ?? null;
     const inputSummary = summarizeSessionInputs(thread);
     const activeTurnId = this.activeTurnIdForThread(thread.threadId, thread);
@@ -2591,7 +2835,7 @@ export class CodexWebRuntime {
     return this.activeTurnIdForThread(session.id, session.thread);
   }
 
-  private async withThreadGoal(session: CodexWebSession): Promise<CodexWebSession> {
+  private async withThreadGoal(session: CodexWebSession, assertCurrent?: () => void): Promise<CodexWebSession> {
     if (typeof this.client.getThreadGoal !== 'function') {
       return session;
     }
@@ -2603,6 +2847,7 @@ export class CodexWebRuntime {
         throw error;
       }
     }
+    assertCurrent?.();
     this.rememberThreadGoal(session.id, goal);
     return {
       ...session,
@@ -2800,12 +3045,14 @@ export class CodexWebRuntime {
     inputText: string,
     command: CodexWebCommandResult['command'],
     history: CodexWebTimelineMessage[],
+    clientMessageId?: string,
   ): Promise<void> {
     const baseId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const afterHistoryIndex = history.length;
     const afterHistoryId = history.at(-1)?.id;
     await this.appendSessionTimelineEntry(sessionId, {
       id: `local_user_${baseId}`,
+      clientMessageId,
       role: 'user',
       label: 'You',
       meta: 'command',
@@ -2842,6 +3089,68 @@ export class CodexWebRuntime {
 
 const SESSION_INPUT_PREVIEW_MAX_LENGTH = 240;
 const MAX_TURN_THREAD_MAPPINGS = 1_000;
+
+function sameTimelineCheckpoint(left: TimelineCheckpoint, right: TimelineCheckpoint | undefined): boolean {
+  return right?.generation === left.generation && right.revision === left.revision;
+}
+
+function sessionFromTimelineProjection(
+  metadata: CodexWebSession,
+  history: TimelineProjection['history'],
+  { generation, revision }: TimelineCheckpoint,
+): CodexWebSession {
+  return {
+    ...metadata,
+    ...history,
+    latestTurn: metadata.latestTurn ?? history.latestTurn,
+    thread: { ...history.thread, ...metadata.thread, turns: history.thread.turns },
+    timelineCheckpoint: { generation, revision },
+  };
+}
+
+function mergeCanonicalTimeline(timeline: CodexWebTimelineMessage[], canonical: CodexWebTimelineMessage[]): CodexWebTimelineMessage[] {
+  const current = new Map(canonical.map(item => [item.id, item]));
+  const merged = timeline.map(item => {
+    const replacement = current.get(item.id);
+    current.delete(item.id);
+    return replacement ?? item;
+  });
+  for (const item of current.values()) merged.push(item);
+  return merged.sort((left, right) => (left.timeline?.position ?? 0) - (right.timeline?.position ?? 0));
+}
+
+function freezeHistory<T>(history: T): T {
+  const pending: unknown[] = [history];
+  while (pending.length) {
+    const value = pending.pop();
+    if (!value || typeof value !== 'object' || Object.isFrozen(value)) continue;
+    Object.freeze(value);
+    for (const field of Object.values(value)) {
+      if (field && typeof field === 'object') pending.push(field);
+    }
+  }
+  return history;
+}
+
+function serializedHistoryBytes(items: readonly unknown[], budget: number): number {
+  let bytes = 2;
+  for (const item of items) {
+    bytes += Buffer.byteLength(JSON.stringify(item) ?? 'null') + 1;
+    if (bytes > budget) break;
+  }
+  return bytes;
+}
+
+function serializedThreadBytes(thread: ProviderThreadSummary): number {
+  const { turns, ...metadata } = thread;
+  let bytes = Buffer.byteLength(JSON.stringify({ ...metadata, turns: [] }));
+  for (const { items, ...turn } of turns ?? []) {
+    bytes += Buffer.byteLength(JSON.stringify({ ...turn, items: [] })) + 1;
+    bytes += serializedHistoryBytes(items ?? [], MAX_HISTORY_PROJECTION_BYTES - bytes) - 2;
+    if (bytes > MAX_HISTORY_PROJECTION_BYTES) break;
+  }
+  return bytes;
+}
 
 function summarizeProjectName(cwd: string | null | undefined): string | null {
   const segments = cwd?.split(/[\\/]+/u).filter(Boolean) ?? [];
@@ -3037,6 +3346,7 @@ function normalizeSessionTimelineEntry(
     label,
     meta,
     text,
+    clientMessageId: normalizeString(input.clientMessageId) || undefined,
     severity: input.severity === 'error' ? 'error' : undefined,
     afterHistoryIndex: Number.isFinite(input.afterHistoryIndex) ? Math.max(0, Math.floor(Number(input.afterHistoryIndex))) : undefined,
     afterHistoryId: typeof input.afterHistoryId === 'string' && input.afterHistoryId.trim()
@@ -3124,7 +3434,9 @@ function timelineMessagesFromThread(thread: ProviderThreadSummary): CodexWebTime
       const initialUser = role === 'user' && !initialUserSeen;
       if (role === 'user') initialUserSeen = true;
       items.push({
-        ...(initialUser ? { canonicalKey: 'initial-user' } : {}),
+        // Automatic goal turns can start with assistant output. Their first
+        // user item is a steer, whose client identity must match the live event.
+        ...(initialUser && !clientMessageId ? { canonicalKey: 'initial-user' } : {}),
         id: `history_${turn.id}_${itemIndex}`,
         kind: 'message',
         role,

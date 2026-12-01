@@ -24,6 +24,9 @@
 .approval-card .approval-scope p { margin: 0 0 12px; font-size: .875em; }
 .approval-card .approval-scope .approval-operation { margin-top: 0; }
 .approval-card .approval-feedback { padding: 12px; border-left: 3px solid var(--warn); background: var(--panel-2); font-size: .875em; }
+.approval-card .approval-feedback p { margin: 0 0 8px; }
+.approval-card .approval-feedback button { min-height: 44px; max-width: 100%; padding: 10px 16px; font-size: inherit; line-height: 1.4; white-space: normal; }
+.approval-card .approval-feedback button[aria-disabled="true"] { opacity: .5; cursor: default; }
 .approval-card.is-uncertain .approval-state, .approval-card.is-expired .approval-state { color: var(--warn); }
 .approval-card.is-resolved .approval-heading, .approval-card.is-expired .approval-heading { margin-bottom: 8px; }
 .approval-card .approval-review summary { cursor: pointer; font-size: .875em; color: var(--muted); padding: 6px 0; }

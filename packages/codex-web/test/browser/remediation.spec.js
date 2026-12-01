@@ -4,6 +4,19 @@ import { test, expect } from '@playwright/test';
 const id = 'session_browser_history';
 const fixtureToken = 'browser-fixture-token';
 
+function sessionReads(page) {
+  const counts = { status: 0, timeline: 0, detail: 0 };
+  page.on('request', request => {
+    const prefix = `/api/sessions/${id}`;
+    const { pathname } = new URL(request.url());
+    if (request.method() !== 'GET') return;
+    if (pathname === prefix) counts.detail++;
+    if (pathname === `${prefix}/status`) counts.status++;
+    if (pathname === `${prefix}/timeline`) counts.timeline++;
+  });
+  return counts;
+}
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript((token) => {
     localStorage.setItem('codexWebToken', token);
@@ -46,18 +59,36 @@ test('stale missing-session response cannot clear the newly selected session', a
 test('partial history failure has an independent retry that recovers real compact history', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'mobile-portrait');
   let failed = true;
-  let fullReads = 0;
-  page.on('request', (request) => { if (new URL(request.url()).pathname === `/api/sessions/${id}`) fullReads += 1; });
-  await page.route(`**/api/sessions/${id}/timeline?*`, (route) => failed
-    ? route.fulfill({ status: 500, json: { error: 'test_failure' } }) : route.continue());
+  const reads = sessionReads(page);
+  const status = Promise.withResolvers();
+  const historyCheckpoint = { generation: 'recovered-history', revision: 1 };
+  const session = { id, activeTurnId: null, activityState: 'idle' };
+  const message = { id: 'latest-history', kind: 'message', role: 'assistant', text: 'Latest browser answer',
+    timeline: { ...historyCheckpoint, id: 'latest-history', position: 1, version: 1, aliases: [] } };
+  await exposeWorkspace(page);
+  await page.route(`**/api/sessions/${id}/status`, async route => {
+    await status.promise;
+    await route.fulfill({ json: { session: { ...session, timelineCheckpoint: { generation: 'old-status', revision: 1 } } } });
+  });
+  await page.route(`**/api/sessions/${id}/timeline?*`, route => failed
+    ? route.fulfill({ status: 500, json: { error: 'test_failure' } })
+    : route.fulfill({ json: { session, items: [message], timelineCheckpoint: historyCheckpoint } }));
   await page.goto('/');
   await page.locator(`button[data-session-id="${id}"]`).click();
   await expect(page.locator('.history-load-error')).toContainText('History could not be loaded');
+  await page.locator('#prompt-input').fill('Draft while history retries');
+  const before = { ...reads };
   failed = false;
   await page.locator('#retry-session-history').click();
   await expect(page.locator('#timeline')).toContainText('Latest browser answer');
   await expect(page.locator('.history-load-error')).toHaveCount(0);
-  expect(fullReads).toBe(0);
+  expect(await page.evaluate(() => globalThis.__workspaceTest.state.sessionStatusPending)).toBe(true);
+  status.resolve();
+  await expect.poll(() => page.evaluate(() => globalThis.__workspaceTest.state.sessionStatusPending)).toBe(false);
+  await expect(page.locator('.history-load-error')).toHaveCount(0);
+  await expect(page.locator('#prompt-input')).toHaveValue('Draft while history retries');
+  expect(await page.evaluate(() => globalThis.__workspaceTest.state.currentSession.timelineCheckpoint)).toEqual(historyCheckpoint);
+  expect(reads).toEqual({ ...before, timeline: before.timeline + 1, detail: 0 });
 });
 
 test('draft text and completed attachment references survive reload without crossing owners', async ({ page }, testInfo) => {
@@ -134,15 +165,156 @@ test('session lists keep navigation and unfiltered cursor pagination without sea
   await expect(page.getByRole('searchbox')).toHaveCount(0);
 });
 
-test('status failure does not hide successful history and both failures remain retryable', async ({ page }, testInfo) => {
+test('a status failure retries without requesting the successful history again', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop');
-  await page.route(`**/api/sessions/${id}/status`, (route) => route.fulfill({ status: 500, json: { error: 'status_failed' } }));
+  const reads = sessionReads(page);
+  const retry = Promise.withResolvers();
+  const session = { id, activeTurnId: null, activityState: 'idle' };
+  const oldThread = { turns: [{ id: 'previously-completed', status: 'completed', items: [] }] };
+  const latestTurn = { id: 'stopped-on-status-retry', status: 'interrupted' };
+  const historyCheckpoint = { generation: 'readable-history', revision: 2 };
+  const items = Array.from({ length: 16 }, (_, index) => ({
+    id: `readable_${index}`, kind: 'message', role: 'assistant', text: `${index === 15 ? 'Latest browser answer' : `Earlier answer ${index}`}\n\n${'Preserve this conversation during a retry.\n\n'.repeat(8)}`,
+    timeline: { ...historyCheckpoint, id: `readable_${index}`, position: index + 1, version: 1, aliases: [] },
+  }));
+  let failStatus = true, failHistory = false;
+  await exposeWorkspace(page);
+  await page.route(`**/api/sessions/${id}/status`, async route => {
+    if (failStatus) return route.fulfill({ status: 500, json: { error: 'status_failed' } });
+    await retry.promise;
+    return route.fulfill({ json: { session: { ...session, latestTurn, timelineCheckpoint: { generation: 'status-only', revision: 3 } } } });
+  });
+  await page.route(`**/api/sessions/${id}/timeline?*`, route => failHistory
+    ? route.fulfill({ status: 500, json: { error: 'history_failed' } })
+    : route.fulfill({ json: { session: { ...session, thread: oldThread }, items, timelineCheckpoint: historyCheckpoint } }));
   await openHistory(page);
   await expect(page.locator('.history-load-error')).toContainText('Execution status could not be refreshed');
-  await page.route(`**/api/sessions/${id}/timeline?*`, (route) => route.fulfill({ status: 500, json: { error: 'history_failed' } }));
+  await page.locator('#prompt-input').fill('Draft while status retries');
+  await page.evaluate(() => { globalThis.__originalRetryDocument = document; });
+  const before = { ...reads };
+  failStatus = false;
+  failHistory = true;
   await page.locator('#retry-session-history').click();
-  await expect(page.locator('.history-load-error')).toContainText('Cached messages are shown');
+  await expect.poll(() => reads.status).toBe(before.status + 1);
+  const anchor = await scrollGesture(page, -1);
+  expect(anchor.id).toBeTruthy();
+  retry.resolve();
+  await expect(page.locator('.history-load-error')).toHaveCount(0);
   await expect(page.locator('#timeline')).toContainText('Latest browser answer');
+  await expect(page.locator('.composer-status')).toHaveText('Stopped');
+  await expect.poll(() => page.locator(`[data-timeline-id="${anchor.id}"]`).evaluate((node, offset) =>
+    Math.abs(node.getBoundingClientRect().top - node.closest('#timeline').getBoundingClientRect().top - offset), anchor.offset)).toBeLessThanOrEqual(2);
+  await expect(page.locator('#prompt-input')).toHaveValue('Draft while status retries');
+  expect(await page.evaluate(() => globalThis.__originalRetryDocument === document)).toBe(true);
+  expect(await page.evaluate(() => globalThis.__workspaceTest.state.currentSession.timelineCheckpoint)).toEqual(historyCheckpoint);
+  expect(reads).toEqual({ ...before, status: before.status + 1, detail: 0 });
+});
+
+test('late opening history preserves the execution status verified by a retry', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop');
+  const reads = sessionReads(page);
+  const history = Promise.withResolvers();
+  const stopped = { id: 'stopped-on-retry', status: 'interrupted' };
+  let failStatus = true;
+  await exposeWorkspace(page);
+  await page.route(`**/api/sessions/${id}/status`, route => failStatus
+    ? route.fulfill({ status: 500, json: { error: 'status_failed' } })
+    : route.fulfill({ json: { session: { id, activeTurnId: null, latestTurn: stopped } } }));
+  await page.route(`**/api/sessions/${id}/timeline?*`, async route => {
+    await history.promise;
+    await route.fulfill({ json: { session: { id, activeTurnId: 'obsolete-active-turn', activityState: 'running' },
+      items: [{ id: 'late-history', kind: 'message', role: 'assistant', text: 'Original history arrived late' }] } });
+  });
+  await page.goto('/');
+  await page.locator(`button[data-session-id="${id}"]`).click();
+  await expect(page.locator('.history-load-error')).toContainText('Execution status could not be refreshed');
+  failStatus = false;
+  await page.locator('#retry-session-history').click();
+  await expect(page.locator('.history-load-error')).toHaveCount(0);
+  expect(await page.evaluate(() => globalThis.__workspaceTest.state.sessionHistoryPending)).toBe(true);
+  history.resolve();
+  await expect(page.locator('#timeline')).toContainText('Original history arrived late');
+  await expect(page.locator('.history-load-error')).toHaveCount(0);
+  expect(await page.evaluate(() => {
+    const { state } = globalThis.__workspaceTest;
+    return { pending: state.sessionHistoryPending, active: state.currentSession.activeTurnId, latest: state.currentSession.latestTurn, status: state.status };
+  })).toEqual({ pending: false, active: null, latest: stopped, status: 'Turn stopped' });
+  expect(reads).toEqual({ status: 2, timeline: 1, detail: 0 });
+});
+
+test('the shared retry rereads both compact resources when both have failed', async ({ page }, testInfo) => {
+  test.skip(!['desktop', 'mobile-portrait'].includes(testInfo.project.name));
+  const reads = sessionReads(page);
+  let failed = true;
+  await page.route(new RegExp(`/api/sessions/${id}/(status|timeline)(?:\\?|$)`), route => failed
+    ? route.fulfill({ status: 500, json: { error: 'test_failure' } }) : route.continue());
+  await page.goto('/');
+  await page.locator(`button[data-session-id="${id}"]`).click();
+  await expect(page.locator('.history-load-error')).toContainText(/History could not be loaded.*Execution status could not be refreshed/);
+  failed = false;
+  await page.locator('#retry-session-history').click();
+  await expect(page.locator('#timeline')).toContainText('Latest browser answer');
+  await expect(page.locator('.history-load-error')).toHaveCount(0);
+  expect(reads).toEqual({ status: 2, timeline: 2, detail: 0 });
+});
+
+test('a combined retry while history is already retrying also reads the newly failed status', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop');
+  const reads = sessionReads(page);
+  const originalStatus = Promise.withResolvers();
+  const retryHistory = Promise.withResolvers();
+  let statusRequests = 0, historyRequests = 0;
+  await page.route(`**/api/sessions/${id}/status`, async route => {
+    if (statusRequests++ > 0) return route.continue();
+    await originalStatus.promise;
+    return route.fulfill({ status: 500, json: { error: 'status_failed' } });
+  });
+  await page.route(`**/api/sessions/${id}/timeline?*`, async route => {
+    if (historyRequests++ === 0) return route.fulfill({ status: 500, json: { error: 'history_failed' } });
+    await retryHistory.promise;
+    return route.continue();
+  });
+  await page.goto('/');
+  await page.locator(`button[data-session-id="${id}"]`).click();
+  await expect(page.locator('.history-load-error')).toContainText('History could not be loaded');
+  await page.locator('#retry-session-history').click();
+  await expect.poll(() => reads.timeline).toBe(2);
+  originalStatus.resolve();
+  await expect(page.locator('.history-load-error')).toContainText('Execution status could not be refreshed');
+  await page.locator('#retry-session-history').click();
+  await expect.poll(() => reads.status).toBe(2);
+  retryHistory.resolve();
+  await expect(page.locator('#timeline')).toContainText('Latest browser answer');
+  await expect(page.locator('.history-load-error')).toHaveCount(0);
+  expect(reads).toEqual({ status: 2, timeline: 2, detail: 0 });
+});
+
+test('a pending scoped retry cannot update the directory or another selected conversation', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop');
+  const reads = sessionReads(page);
+  const retry = Promise.withResolvers();
+  const delivered = Promise.withResolvers();
+  let failStatus = true;
+  await page.route(`**/api/sessions/${id}/status`, async route => {
+    if (failStatus) return route.fulfill({ status: 500, json: { error: 'status_failed' } });
+    await retry.promise;
+    await route.fulfill({ json: { session: { id, title: 'Late result changed the directory' } } }).catch(() => {});
+    delivered.resolve();
+  });
+  await openHistory(page);
+  await expect(page.locator('.history-load-error')).toContainText('Execution status could not be refreshed');
+  failStatus = false;
+  await page.locator('#retry-session-history').click();
+  await expect.poll(() => reads.status).toBe(2);
+  await page.locator('button[data-session-id="session_browser_idle"]').click();
+  await page.locator('#prompt-input').fill('Draft in the selected conversation');
+  retry.resolve();
+  await delivered.promise;
+  await expect(page.locator('.chat-title-stack')).toContainText('Idle quality gate fixture');
+  await expect(page.locator(`button[data-session-id="${id}"]`)).toContainText('History scroll fixture');
+  await expect(page.locator('#prompt-input')).toHaveValue('Draft in the selected conversation');
+  await expect(page.locator('.history-load-error')).toHaveCount(0);
+  expect(reads).toEqual({ status: 2, timeline: 1, detail: 0 });
 });
 
 test('all themes keep secondary session text readable and phone work controls at least 44px', async ({ page }, testInfo) => {
@@ -227,7 +399,9 @@ test('reused settings controls restore authoritative values after a rejected sav
   const select = page.locator('#reasoning-select');
   await expect(select).toHaveValue('ultra');
   await select.selectOption('high');
-  await expect(page.locator('.composer-error')).toContainText('Settings save rejected');
+  await expect(page.locator('.settings-drawer')).toContainText('Settings were not saved. Retry.');
+  await expect(page.locator('#retry-session-settings')).toBeEnabled();
+  await expect(page.locator('.composer-error')).toHaveCount(0);
   await page.evaluate(() => {
     const { state, render } = globalThis.__workspaceTest;
     state.reasoningEffort = 'ultra';

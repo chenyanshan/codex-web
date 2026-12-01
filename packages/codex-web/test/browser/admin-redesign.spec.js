@@ -73,8 +73,8 @@ test('five themes and both languages keep mobile admin actions readable', async 
       await page.goto('/');
       await page.locator('#mobile-sidebar-toggle-button').click();
       await page.locator('#open-admin-console-button').click();
-      await expect(page.locator('#admin-page-select')).toBeVisible();
-      await page.locator('#admin-page-select').selectOption('users');
+      await expect(page.locator('[data-admin-page="users"]')).toBeVisible();
+      await page.locator('[data-admin-page="users"]').click();
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
       await page.locator('[data-admin-edit-user="user_writer"]').click();
       await page.locator('#admin-user-form button[type="submit"]').scrollIntoViewIfNeeded();

@@ -10,6 +10,7 @@ import { paginateAdminSessions } from './admin_session_page.js';
 import { normalizeSessionName } from './session_name.js';
 import { repairAttachmentHistory } from './attachment_history.js';
 import { HttpMetrics } from './http_metrics.js';
+import { isNativeFileDownload, readNativeFileDownloadToken } from './native_file_download.js';
 import { prepareStaticAsset, staticAssetCacheMetrics } from './static_asset_cache.js';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import crypto from 'node:crypto';
@@ -67,6 +68,7 @@ import {
   type CodexWebSessionSubmissionRecord,
 } from './session_submission_store.js';
 import {
+  cacheSessionListSnapshot,
   InvalidSessionListCursorError,
   paginateSessionList,
 } from './session_list_page.js';
@@ -237,6 +239,7 @@ const DEFAULT_SITE_TITLE = 'Codex Web';
 const STATIC_IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const APP_SHELL_CACHE_CONTROL = 'public, max-age=0, stale-while-revalidate=86400';
 const COMPRESSION_MIN_BYTES = 256;
+const BUILT_STARTUP_BUNDLE = 'boot-dependencies.js';
 const DEFAULT_STATIC_SOURCE_FILES = [
   'index.html',
   'app.js',
@@ -254,8 +257,11 @@ const DEFAULT_STATIC_SOURCE_FILES = [
   'approval-ui.css',
   'settings-ui.js',
   'settings-ui.css',
+  'app-settings-view.js',
   'work-details-view.js',
   'work-details-view.css',
+  'message-preview.js',
+  'message-preview.css',
   'runtime-settings.js',
   'user-input-view.js',
   'user-input-view.css',
@@ -269,6 +275,7 @@ const DEFAULT_STATIC_SOURCE_FILES = [
   'submission-delivery.js',
   'session-loader.js',
   'session-reading.js',
+  'session-history-window.js',
   'timeline-reconciliation.js',
   'timeline-model.js',
   'lazy-feature.js',
@@ -277,6 +284,7 @@ const DEFAULT_STATIC_SOURCE_FILES = [
   'attachment-upload.js',
   'ui-localization.js',
   'session-file-viewer.js',
+  'session-file-viewer.css',
   'webhook-settings.js',
   'manifest.webmanifest',
   'service-worker.js',
@@ -488,19 +496,21 @@ function loadDefaultStaticFiles(): StaticFilesRecord {
   const builtPublicDir = path.join(moduleDir, 'public');
   const publicDir = path.basename(moduleDir) === 'dist' && existsSync(path.join(builtPublicDir, 'index.html'))
     ? builtPublicDir : path.resolve(moduleDir, '../public');
-  const sources = new Map(DEFAULT_STATIC_SOURCE_FILES.map((relativePath) => [
+  const staticSourceFiles = publicDir === builtPublicDir
+    ? [...DEFAULT_STATIC_SOURCE_FILES, BUILT_STARTUP_BUNDLE] as const : DEFAULT_STATIC_SOURCE_FILES;
+  const sources = new Map(staticSourceFiles.map((relativePath) => [
     relativePath,
     readFileSync(path.join(publicDir, relativePath)),
   ]));
   const buildId = createBuildId(sources);
-  const readBinary = (relativePath: typeof DEFAULT_STATIC_SOURCE_FILES[number]): Buffer => {
+  const readBinary = (relativePath: typeof staticSourceFiles[number]): Buffer => {
     const source = sources.get(relativePath);
     if (!source) {
       throw new Error(`Missing static asset: ${relativePath}`);
     }
     return source;
   };
-  const readText = (relativePath: typeof DEFAULT_STATIC_SOURCE_FILES[number]): string => (
+  const readText = (relativePath: typeof staticSourceFiles[number]): string => (
     readBinary(relativePath).toString('utf8')
   );
   const indexAsset = (): StaticFileAsset => ({
@@ -549,6 +559,7 @@ function loadDefaultStaticFiles(): StaticFilesRecord {
     '/work-details-view.css': () => versionedAsset(readText('work-details-view.css'), 'text/css; charset=utf-8'),
     '/request-context.js': () => versionedAsset(readText('request-context.js'), 'application/javascript; charset=utf-8'),
     '/session-loader.js': () => versionedAsset(readText('session-loader.js'), 'application/javascript; charset=utf-8'),
+    '/session-history-window.js': () => versionedAsset(readText('session-history-window.js'), 'application/javascript; charset=utf-8'),
     '/network-recovery.js': () => versionedAsset(readText('network-recovery.js'), 'application/javascript; charset=utf-8'),
     '/submission-delivery.js': () => versionedAsset(readText('submission-delivery.js'), 'application/javascript; charset=utf-8'),
     '/session-rename.js': () => versionedAsset(readText('session-rename.js'), 'application/javascript; charset=utf-8'),
@@ -584,7 +595,7 @@ function loadDefaultStaticFiles(): StaticFilesRecord {
   };
   // Keep the allowed source manifest and public routes in sync as controllers
   // are extracted. App/service-worker retain their specialized build injection.
-  for (const name of DEFAULT_STATIC_SOURCE_FILES) {
+  for (const name of staticSourceFiles) {
     if (files[`/${name}`]) continue;
     const contentType = name.endsWith('.js') ? 'application/javascript; charset=utf-8'
       : name.endsWith('.css') ? 'text/css; charset=utf-8' : null;
@@ -600,10 +611,10 @@ function loadDefaultStaticFiles(): StaticFilesRecord {
 
 function createBuildId(sources: Map<string, Buffer>): string {
   const hash = crypto.createHash('sha256');
-  for (const relativePath of DEFAULT_STATIC_SOURCE_FILES) {
+  for (const [relativePath, source] of sources) {
     hash.update(relativePath);
     hash.update('\0');
-    hash.update(sources.get(relativePath)!);
+    hash.update(source);
     hash.update('\0');
   }
   return hash.digest('hex').slice(0, 20);
@@ -670,9 +681,9 @@ async function handleRequest({
   registerSseCloser: (close: () => void) => () => void;
   closeSseConnections: () => void;
 }): Promise<void> {
-  const method = request.method ?? 'GET';
+  let method = request.method ?? 'GET';
   const url = new URL(request.url ?? '/', `http://${request.headers.host ?? `${config.host}:${config.port}`}`);
-  const pathname = url.pathname;
+  let pathname = url.pathname;
   const configured = await auth.isConfigured();
 
   if (!pathname.startsWith('/api/')) {
@@ -786,7 +797,17 @@ async function handleRequest({
     return;
   }
 
-  const authContext = await authenticateRequest({ auth, request });
+  let downloadToken: string | undefined;
+  if (isNativeFileDownload(method, pathname)) {
+    downloadToken = await readNativeFileDownloadToken(request);
+    // Reuse the content route's complete authorization and streaming lifecycle.
+    // Native form downloads always request the complete attachment.
+    pathname = pathname.replace(/\/download$/u, '/content');
+    method = 'GET';
+    url.pathname = pathname;
+    url.search = '?download=1';
+  }
+  const authContext = await authenticateRequest({ auth, request, token: downloadToken });
   if (
     !authContext
     && pathname === '/api/session-submission-attachments'
@@ -1076,21 +1097,18 @@ async function handleRequest({
         ? { archived: true }
         : {};
     const requestedCwd = normalizeOptionalString(url.searchParams.get('cwd'));
-    const complete = Boolean(url.searchParams.get('q') || url.searchParams.get('activity') || url.searchParams.get('cursor') || requestedCwd || favoriteOnly);
+    const complete = Boolean(url.searchParams.get('q') || url.searchParams.get('activity') || url.searchParams.get('cursor') || url.searchParams.has('window') || requestedCwd || favoriteOnly);
     const directory = runtime.listSessionDirectory
       ? await runtime.listSessionDirectory({ ...options, complete })
       : { items: await runtime.listSessions(options), complete: true };
     const allItems = directory.items as unknown as Array<Record<string, unknown>>;
-    const readTurnIds = await sessionAttentionStore.readMany(principal.userId || 'single', allItems.map(item => String(item.id)));
-    const markedAllItems = allItems.map((item) => {
-      const readTurnId = readTurnIds.get(String(item.id));
-      return readTurnId ? { ...item, readTurnId } : item;
-    });
     const items = requestedCwd
-      ? markedAllItems.filter((session) => normalizeOptionalString(session.cwd) === requestedCwd)
-      : markedAllItems;
-    writeSessionListPage(response, url, items, {
+      ? allItems.filter((session) => normalizeOptionalString(session.cwd) === requestedCwd)
+      : allItems;
+    await writeSessionListPage(response, url, items, {
       principalId: 'single-user',
+      attentionOwnerId: principal.userId || 'single',
+      sessionAttentionStore,
       scope: sessionListScopeKey({
         favoriteOnly,
         archivedOnly: stateFilter === 'archived',
@@ -1129,7 +1147,7 @@ async function handleRequest({
     const sessionId = decodeURIComponent(sessionFileResolveMatch[1]!);
     const runtimeSession = await (runtime.readSessionMetadata ?? runtime.readSession).call(runtime, sessionId);
     const scope = runtimeSession
-      ? singleUserSessionFileScope({ config, principal, sessionId, runtimeSession, runtime })
+      ? singleUserSessionFileScope({ config, principal, sessionId, runtimeSession, runtime, response })
       : null;
     if (!scope) {
       writeSessionNotFound(response);
@@ -1161,7 +1179,7 @@ async function handleRequest({
     const sessionId = decodeURIComponent(sessionFileContentMatch[1]!);
     const runtimeSession = await (runtime.readSessionMetadata ?? runtime.readSession).call(runtime, sessionId);
     const scope = runtimeSession
-      ? singleUserSessionFileScope({ config, principal, sessionId, runtimeSession, runtime })
+      ? singleUserSessionFileScope({ config, principal, sessionId, runtimeSession, runtime, response })
       : null;
     if (!scope) {
       writeSessionNotFound(response);
@@ -1202,25 +1220,13 @@ async function handleRequest({
 
   const sessionTimelineMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/timeline$/u);
   if (sessionTimelineMatch && method === 'GET') {
-    const session = await (runtime.readSessionTimeline ?? runtime.readSession).call(runtime, decodeURIComponent(sessionTimelineMatch[1]!));
-    if (!session) {
-      writeSessionNotFound(response);
-      return;
-    }
-    const page = paginateSessionTimeline(
-        session.timeline ?? [],
-        url,
-        (items) => presentSessionTimeline(items, session.thread, true),
-        session.timelineCheckpoint ? { sessionId: session.id, scope: 'single:workspace', checkpoint: session.timelineCheckpoint } : undefined,
-      );
-    responseMetrics.get(response)?.historyPage(page.items.length);
-    page.items = await repairAttachmentHistory(page.items, { stateDir: config.stateDir, sessionId: session.id });
-    writeJson(response, 200, {
-      ...page,
-      session: presentSessionSummary(session),
-      ...(shouldIncludeTimelineTurnSnapshot(request, url)
-        ? { turnSnapshot: presentActiveTurnSnapshot(runtime, session.activeTurnId, 'workspace') }
-        : {}),
+    const sessionId = decodeURIComponent(sessionTimelineMatch[1]!);
+    await writeAuthorizedSessionTimeline({
+      request, response, runtime, url, stateDir: config.stateDir, threadId: sessionId,
+      async authorize() {
+        const current = await revalidateTimelineRequest({ response, auth, authContext, identityStore, identityState });
+        return current ? { scope: 'single:workspace', audience: 'workspace', present: presentSessionSummary } : null;
+      },
     });
     return;
   }
@@ -1648,11 +1654,12 @@ class FixedWindowRateLimiter {
 async function authenticateRequest({
   auth,
   request,
+  token = extractBearerToken(request),
 }: {
   auth: CodexWebAuthLike;
   request: IncomingMessage;
+  token?: string | null;
 }): Promise<AuthenticatedRequestContext | null> {
-  const token = extractBearerToken(request);
   if (!token) {
     return null;
   }
@@ -1661,6 +1668,14 @@ async function authenticateRequest({
     return null;
   }
   return { token, session };
+}
+
+async function revalidateRequestPrincipal(auth: CodexWebAuthLike, context: AuthenticatedRequestContext): Promise<CodexWebPrincipal | null> {
+  const verified = await auth.verifyToken(context.token);
+  if (!verified || verified.id !== context.session.id) return null;
+  const original = context.session.principal ?? localAdminPrincipal();
+  const current = verified.principal ?? localAdminPrincipal();
+  return current.userId === original.userId && current.mode === original.mode ? current : null;
 }
 
 async function handleWebhookManagementRequest({
@@ -3882,13 +3897,6 @@ async function handleMultiUserRequest({
   registerSseCloser: (close: () => void) => () => void;
   closeSseConnections: () => void;
 }): Promise<boolean> {
-  const attachReadTurnIds = async (items: Array<Record<string, unknown>>) => {
-    const ids = await sessionAttentionStore.readMany(principal.userId || 'single', items.map(item => String(item.id)));
-    return items.map((item) => {
-      const readTurnId = ids.get(String(item.id));
-      return readTurnId ? { ...item, readTurnId } : item;
-    });
-  };
   if (pathname === '/api/auth/me' || pathname === '/api/auth/logout') {
     return false;
   }
@@ -4070,45 +4078,49 @@ async function handleMultiUserRequest({
     const favoriteOnly = url.searchParams.get('favorite') === 'true';
     const requestedProjectId = normalizeOptionalString(url.searchParams.get('projectId'));
     const directoryOptions = favoriteOnly ? { favorite: true } : archivedOnly ? { archived: true } : {};
-    const complete = Boolean(favoriteOnly || archivedOnly || requestedProjectId || url.searchParams.get('q') || url.searchParams.get('activity') || url.searchParams.get('cursor'));
+    const complete = Boolean(favoriteOnly || archivedOnly || requestedProjectId || url.searchParams.get('q') || url.searchParams.get('activity') || url.searchParams.get('cursor') || url.searchParams.has('window'));
     const directory = runtime.listSessionDirectory
       ? await runtime.listSessionDirectory({ ...directoryOptions, complete })
       : { items: await runtime.listSessions(directoryOptions), complete: true };
-    const workspaceState = principal.isAdmin
+    // Waiting for the directory can span a grant, role or authentication change.
+    const listPrincipal = await revalidateRequestPrincipal(auth, authContext);
+    if (!listPrincipal) {
+      writeJson(response, 401, { error: 'Unauthorized' }, { 'WWW-Authenticate': 'Bearer' });
+      return true;
+    }
+    const freshIdentity = await readIdentitySnapshot(identityStore);
+    const workspaceState = listPrincipal.isAdmin
       ? await ensureAdminLegacySessionMappings({
         identityStore,
-        identityState,
+        identityState: freshIdentity,
         runtime,
-        principal,
+        principal: listPrincipal,
         runtimeSessions: archivedOnly || favoriteOnly ? undefined : directory.items,
       })
-      : identityState;
-    const cacheKey = JSON.stringify([principal.userId, principal.roleIds, principal.isAdmin]);
+      : freshIdentity;
+    const cacheKey = JSON.stringify([listPrincipal.userId, listPrincipal.roleIds, listPrincipal.isAdmin]);
     const workspaceVersion = identityStateVersion(workspaceState);
+    const pageContext = {
+      principalId: listPrincipal.userId,
+      attentionOwnerId: listPrincipal.userId || 'single',
+      sessionAttentionStore,
+      accessRevision: workspaceVersion ? crypto.createHash('sha256').update(workspaceVersion).update(cacheKey).digest('base64url') : undefined,
+      scope: sessionListScopeKey({ favoriteOnly, archivedOnly, projectKey: requestedProjectId }),
+    };
     const workspaceCache = workspaceDirectoryCache.get(runtime) ?? new Map();
     workspaceDirectoryCache.set(runtime, workspaceCache);
     const cachedDirectory = workspaceCache.get(cacheKey);
     if (!favoriteOnly && !archivedOnly && workspaceVersion && cachedDirectory?.version === workspaceVersion && cachedDirectory.source === directory.items) {
-      const markedItems = await attachReadTurnIds(cachedDirectory.items);
-      writeSessionListPage(response, url, filterSessionListItemsByProject(markedItems, requestedProjectId), {
-        principalId: principal.userId, scope: sessionListScopeKey({ favoriteOnly, archivedOnly, projectKey: requestedProjectId }),
-      }, cachedDirectory.items, directory.complete);
+      await writeSessionListPage(response, url, filterSessionListItemsByProject(cachedDirectory.items, requestedProjectId),
+        pageContext, cachedDirectory.items, directory.complete);
       return true;
     }
     const readableSessionsByThreadId = new Map(
       workspaceState.sessions
-        .filter((appSession) => canReadWorkspaceAppSession(workspaceState, principal, appSession))
+        .filter((appSession) => canReadWorkspaceAppSession(workspaceState, listPrincipal, appSession))
         .filter((appSession) => archivedOnly ? appSession.archived === true : appSession.archived !== true)
         .map((appSession) => [appSession.codexThreadId, appSession]),
     );
-    const pageContext = {
-      principalId: principal.userId,
-      scope: sessionListScopeKey({
-        favoriteOnly,
-        archivedOnly,
-        projectKey: requestedProjectId,
-      }),
-    };
     if (favoriteOnly) {
       const items = [];
       const runtimeSessionsByThreadId = new Map(
@@ -4124,17 +4136,16 @@ async function handleMultiUserRequest({
           runtimeSession,
           appSession,
           project,
-          canRename: canWriteResolvedAppSession(workspaceState, principal, appSession),
-        observer: isObserverSessionForPrincipal(identityState, principal, appSession),
+          canRename: canWriteResolvedAppSession(workspaceState, listPrincipal, appSession),
+          observer: isObserverSessionForPrincipal(workspaceState, listPrincipal, appSession),
           includeDetails: false,
-          includeWorkDetails: canViewProjectWorkDetails(principal, project),
+          includeWorkDetails: canViewProjectWorkDetails(listPrincipal, project),
         }));
       }
-      const markedItems = await attachReadTurnIds(items);
-      writeSessionListPage(
+      await writeSessionListPage(
         response,
         url,
-        filterSessionListItemsByProject(markedItems, requestedProjectId),
+        filterSessionListItemsByProject(items, requestedProjectId),
         pageContext,
         items,
       );
@@ -4167,17 +4178,16 @@ async function handleMultiUserRequest({
           runtimeSession,
           appSession,
           project,
-          canRename: canWriteResolvedAppSession(workspaceState, principal, appSession),
-        observer: isObserverSessionForPrincipal(identityState, principal, appSession),
+          canRename: canWriteResolvedAppSession(workspaceState, listPrincipal, appSession),
+          observer: isObserverSessionForPrincipal(workspaceState, listPrincipal, appSession),
           includeDetails: false,
-          includeWorkDetails: canViewProjectWorkDetails(principal, project),
+          includeWorkDetails: canViewProjectWorkDetails(listPrincipal, project),
         }));
       }
-      const markedItems = await attachReadTurnIds(items);
-      writeSessionListPage(
+      await writeSessionListPage(
         response,
         url,
-        filterSessionListItemsByProject(markedItems, requestedProjectId),
+        filterSessionListItemsByProject(items, requestedProjectId),
         pageContext,
         items,
       );
@@ -4205,21 +4215,20 @@ async function handleMultiUserRequest({
         runtimeSession,
         appSession,
         project,
-        canRename: canWriteResolvedAppSession(workspaceState, principal, appSession),
-        observer: isObserverSessionForPrincipal(identityState, principal, appSession),
+        canRename: canWriteResolvedAppSession(workspaceState, listPrincipal, appSession),
+        observer: isObserverSessionForPrincipal(workspaceState, listPrincipal, appSession),
         includeDetails: false,
-        includeWorkDetails: canViewProjectWorkDetails(principal, project),
+        includeWorkDetails: canViewProjectWorkDetails(listPrincipal, project),
       }));
     }
     if (workspaceVersion) {
       if (workspaceCache.size >= 32 && !workspaceCache.has(cacheKey)) workspaceCache.delete(workspaceCache.keys().next().value!);
-      workspaceCache.set(cacheKey, { version: workspaceVersion, source: directory.items, items });
+      workspaceCache.set(cacheKey, { version: workspaceVersion, source: directory.items, items: cacheSessionListSnapshot(items) });
     }
-    const markedItems = await attachReadTurnIds(items);
-    writeSessionListPage(
+    await writeSessionListPage(
       response,
       url,
-      filterSessionListItemsByProject(markedItems, requestedProjectId),
+      filterSessionListItemsByProject(items, requestedProjectId),
       pageContext,
       items,
       directory.complete,
@@ -4418,33 +4427,9 @@ async function handleMultiUserRequest({
       writeSessionNotFound(response);
       return true;
     }
-    const runtimeSession = await (runtime.readSessionTimeline ?? runtime.readSession).call(runtime, appSession.codexThreadId);
-    if (!runtimeSession) {
-      writeSessionNotFound(response);
-      return true;
-    }
-    const page = paginateSessionTimeline(
-      visibleSessionTimeline(runtimeSession.timeline, runtimeSession.thread, true),
-      url,
-      (items) => presentSessionTimeline(items, runtimeSession.thread, true),
-      runtimeSession.timelineCheckpoint ? { sessionId: appSession.id, scope: `admin:${principal.userId}:workspace`, checkpoint: runtimeSession.timelineCheckpoint } : undefined,
-    );
-    responseMetrics.get(response)?.historyPage(page.items.length);
-    page.items = await repairAttachmentHistory(page.items, { stateDir: config.stateDir, sessionId: appSession.codexThreadId });
-    writeJson(response, 200, {
-      ...page,
-      mode: 'observer',
-      session: presentSessionForUser({
-        runtimeSession,
-        appSession,
-        project: findProject(adminIdentityState, appSession.projectId),
-        observer: true,
-        includeDetails: false,
-        includeWorkDetails: true,
-      }),
-      ...(shouldIncludeTimelineTurnSnapshot(request, url)
-        ? { turnSnapshot: presentActiveTurnSnapshot(runtime, runtimeSession.activeTurnId, 'workspace') }
-        : {}),
+    await writeManagedSessionTimeline({
+      request, response, runtime, url, stateDir: config.stateDir, auth, authContext, identityStore,
+      identityState: adminIdentityState, requestedSessionId: sessionId, originalSession: appSession, observer: true,
     });
     return true;
   }
@@ -4718,44 +4703,19 @@ async function handleMultiUserRequest({
 
   const sessionTimelineMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/timeline$/u);
   if (sessionTimelineMatch && method === 'GET') {
+    const sessionId = decodeURIComponent(sessionTimelineMatch[1]!);
     const resolved = resolveReadableWorkspaceAppSession(
       identityState,
       principal,
-      decodeURIComponent(sessionTimelineMatch[1]!),
+      sessionId,
     );
     if (!resolved) {
       writeSessionNotFound(response);
       return true;
     }
-    const runtimeSession = await (runtime.readSessionTimeline ?? runtime.readSession).call(runtime, resolved.appSession.codexThreadId);
-    if (!runtimeSession) {
-      writeSessionNotFound(response);
-      return true;
-    }
-    const includeWorkDetails = canViewProjectWorkDetails(principal, resolved.project);
-    const audience: CodexWebEventAudience = includeWorkDetails ? 'workspace' : 'workspace_summary';
-    const page = paginateSessionTimeline(
-        visibleSessionTimeline(runtimeSession.timeline, runtimeSession.thread, includeWorkDetails),
-        url,
-        (items) => presentSessionTimeline(items, runtimeSession.thread, includeWorkDetails, true),
-        runtimeSession.timelineCheckpoint ? { sessionId: resolved.appSession.id, scope: `${principal.userId}:${audience}`, checkpoint: runtimeSession.timelineCheckpoint } : undefined,
-      );
-    responseMetrics.get(response)?.historyPage(page.items.length);
-    page.items = await repairAttachmentHistory(page.items, { stateDir: config.stateDir, sessionId: resolved.appSession.codexThreadId });
-    writeJson(response, 200, {
-      ...page,
-      session: presentSessionForUser({
-        runtimeSession,
-        appSession: resolved.appSession,
-        canRename: canWriteResolvedAppSession(identityState, principal, resolved.appSession),
-        project: resolved.project,
-        observer: isObserverSessionForPrincipal(identityState, principal, resolved.appSession),
-        includeDetails: false,
-        includeWorkDetails,
-      }),
-      ...(shouldIncludeTimelineTurnSnapshot(request, url)
-        ? { turnSnapshot: presentActiveTurnSnapshot(runtime, runtimeSession.activeTurnId, audience) }
-        : {}),
+    await writeManagedSessionTimeline({
+      request, response, runtime, url, stateDir: config.stateDir, auth, authContext, identityStore, identityState,
+      requestedSessionId: sessionId, originalSession: resolved.appSession,
     });
     return true;
   }
@@ -5753,12 +5713,14 @@ function singleUserSessionFileScope({
   sessionId,
   runtimeSession,
   runtime,
+  response,
 }: {
   config: CodexWebConfig;
   principal: CodexWebPrincipal;
   sessionId: string;
   runtimeSession: CodexWebSession;
   runtime: CodexWebRuntime;
+  response: ServerResponse;
 }): CodexWebSessionFileScope | null {
   const projectRoot = normalizeOptionalString(runtimeSession.cwd);
   if (!projectRoot) {
@@ -5774,7 +5736,7 @@ function singleUserSessionFileScope({
     legacyReportKeys: legacyReportKeysForProject(projectRoot, runtimeSession.projectName),
     ...(principal.isAdmin ? {
       loadLinkedFilePaths: async () => {
-        const session = await (runtime.readSessionTimeline ?? runtime.readSession).call(runtime, sessionId);
+        const session = await readSessionTimelineForResponse(runtime, sessionId, response);
         return session ? assistantLinkedAbsoluteFilePaths(session) : [];
       },
     } : {}),
@@ -5894,7 +5856,11 @@ async function readSessionFileForResponse({
 }): Promise<CodexWebSessionFileContent | null> {
   try {
     const url = new URL(response.req.url ?? '/', 'http://localhost');
-    return await store.openContent(scope, fileId, { preview: url.searchParams.get('preview') === '1', range: response.req.headers.range });
+    const nativeDownload = isNativeFileDownload(response.req.method || 'GET', url.pathname);
+    return await store.openContent(scope, fileId, {
+      preview: !nativeDownload && url.searchParams.get('preview') === '1',
+      range: nativeDownload ? undefined : response.req.headers.range,
+    });
   } catch (error) {
     if ((error as { code?: string }).code === 'invalid_range') {
       writeJson(response, 416, { error: 'invalid_range' }, { 'Content-Range': `bytes */${(error as { size: number }).size}` });
@@ -5943,7 +5909,7 @@ function writeSessionFileContent(
   content: CodexWebSessionFileContent,
   download: boolean,
 ): void {
-  if (sessionFileResponseEnded(response)) {
+  if (responseEnded(response)) {
     content.stream?.destroy();
     content.release();
     return;
@@ -5967,7 +5933,7 @@ function writeSessionFileContent(
   response.once('finish', content.release);
   response.once('close', content.release);
   response.once('error', content.release);
-  if (sessionFileResponseEnded(response)) {
+  if (responseEnded(response)) {
     content.stream?.destroy();
     content.release();
     return;
@@ -5985,8 +5951,168 @@ function writeSessionFileContent(
   }
 }
 
-function sessionFileResponseEnded(response: ServerResponse): boolean {
+function responseEnded(response: ServerResponse): boolean {
   return response.destroyed || response.closed || response.writableEnded;
+}
+
+async function readSessionTimelineForResponse(runtime: CodexWebRuntime, sessionId: string, response: ServerResponse): Promise<CodexWebSession | null> {
+  const subscriber = new AbortController();
+  const disconnect = () => subscriber.abort();
+  if (responseEnded(response)) disconnect();
+  else response.once('close', disconnect);
+  try {
+    subscriber.signal.throwIfAborted();
+    const session = runtime.readSessionTimeline
+      ? await runtime.readSessionTimeline(sessionId, { signal: subscriber.signal })
+      : await runtime.readSession(sessionId);
+    subscriber.signal.throwIfAborted();
+    return session;
+  } catch (error) {
+    subscriber.signal.throwIfAborted();
+    throw error;
+  } finally {
+    response.off('close', disconnect);
+  }
+}
+
+async function revalidateTimelineRequest({
+  response, auth, authContext, identityStore, identityState,
+}: {
+  response: ServerResponse;
+  auth: CodexWebAuthLike;
+  authContext: AuthenticatedRequestContext;
+  identityStore: CodexWebIdentityStoreLike | null;
+  identityState: CodexWebIdentityState | null;
+}): Promise<{ principal: CodexWebPrincipal; state: CodexWebIdentityState | null } | null> {
+  const unauthorized = () => {
+    writeJson(response, 401, { error: 'Unauthorized' }, { 'WWW-Authenticate': 'Bearer' });
+    return null;
+  };
+  if (responseEnded(response)) return null;
+  let principal = await revalidateRequestPrincipal(auth, authContext);
+  if (responseEnded(response)) return null;
+  if (!principal) return unauthorized();
+  const state = identityStore ? await readIdentitySnapshot(identityStore) : null;
+  if (responseEnded(response)) return null;
+  if (Boolean(state?.settings.multiUserEnabled) !== Boolean(identityState?.settings.multiUserEnabled)) return unauthorized();
+  if (principal.mode === 'multi') {
+    const userId = principal.userId;
+    const user = state?.users.find(user => user.id === userId && user.enabled !== false);
+    if (!user || !state) return unauthorized();
+    // Check role changes from the same identity snapshot as the session mapping and grants.
+    principal = { ...principal, roleIds: user.roleIds,
+      isAdmin: user.roleIds.some(id => state.roles.some(role => role.id === id && role.isAdmin === true)) };
+  }
+  return { principal, state };
+}
+
+interface SessionTimelineAccess {
+  scope: string;
+  audience: 'workspace' | 'workspace_summary';
+  sessionId?: string;
+  mode?: 'observer';
+  present(session: CodexWebSession): object;
+}
+
+interface SessionTimelineResponseOptions {
+  request: IncomingMessage;
+  response: ServerResponse;
+  runtime: CodexWebRuntime;
+  url: URL;
+  stateDir: string;
+}
+
+async function writeAuthorizedSessionTimeline({
+  request, response, runtime, url, stateDir, threadId, authorize,
+}: SessionTimelineResponseOptions & {
+  threadId: string;
+  authorize(): Promise<SessionTimelineAccess | null>;
+}): Promise<void> {
+  const session = await readSessionTimelineForResponse(runtime, threadId, response);
+  let access = await authorize();
+  if (!access) return;
+  if (!session || session.id !== threadId) {
+    writeSessionNotFound(response);
+    return;
+  }
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const includeWorkDetails = access.audience === 'workspace';
+    const page = paginateSessionTimeline(
+      visibleSessionTimeline(session.timeline, session.thread, includeWorkDetails),
+      url,
+      items => presentSessionTimeline(items, session.thread, includeWorkDetails, true),
+      session.timelineCheckpoint ? { sessionId: access.sessionId ?? session.id, scope: access.scope, checkpoint: session.timelineCheckpoint } : undefined,
+    );
+    page.items = await repairAttachmentHistory(page.items, { stateDir, sessionId: threadId });
+    const current = await authorize();
+    if (!current) return;
+    if (current.scope !== access.scope) {
+      // The cursor and every page item must come from the same permission view.
+      access = current;
+      continue;
+    }
+    responseMetrics.get(response)?.historyPage(page.items.length);
+    writeJson(response, 200, {
+      ...page,
+      ...(current.mode ? { mode: current.mode } : {}),
+      session: current.present(session),
+      ...(shouldIncludeTimelineTurnSnapshot(request, url)
+        ? { turnSnapshot: presentActiveTurnSnapshot(runtime, session.activeTurnId, current.audience) }
+        : {}),
+    });
+    return;
+  }
+  writeJson(response, 503, {
+    error: 'session_history_access_changed',
+    message: 'Session permissions changed while reading history. Try again.',
+    retryable: true,
+  }, { 'Retry-After': '1' });
+}
+
+async function writeManagedSessionTimeline({
+  request, response, runtime, url, stateDir, auth, authContext, identityStore, identityState,
+  requestedSessionId, originalSession, observer = false,
+}: SessionTimelineResponseOptions & {
+  auth: CodexWebAuthLike;
+  authContext: AuthenticatedRequestContext;
+  identityStore: CodexWebIdentityStoreLike;
+  identityState: CodexWebIdentityState;
+  requestedSessionId: string;
+  originalSession: CodexWebAppSession;
+  observer?: boolean;
+}): Promise<void> {
+  await writeAuthorizedSessionTimeline({
+    request, response, runtime, url, stateDir, threadId: originalSession.codexThreadId,
+    async authorize() {
+      const current = await revalidateTimelineRequest({ response, auth, authContext, identityStore, identityState });
+      if (!current?.state) return null;
+      const { principal, state } = current;
+      if (observer && !principal.isAdmin) {
+        writeJson(response, 403, { error: 'forbidden' });
+        return null;
+      }
+      const appSession = observer ? state.sessions.find(session => session.id === requestedSessionId)
+        : resolveReadableWorkspaceAppSession(state, principal, requestedSessionId)?.appSession;
+      if (!appSession || appSession.id !== originalSession.id || appSession.codexThreadId !== originalSession.codexThreadId) {
+        writeSessionNotFound(response);
+        return null;
+      }
+      const project = findProject(state, appSession.projectId);
+      const includeWorkDetails = observer || canViewProjectWorkDetails(principal, project);
+      const audience = includeWorkDetails ? 'workspace' : 'workspace_summary';
+      return {
+        sessionId: appSession.id,
+        scope: observer ? `admin:${principal.userId}:workspace` : `${principal.userId}:${audience}`,
+        audience,
+        ...(observer ? { mode: 'observer' } : {}),
+        present: runtimeSession => presentSessionForUser({
+          runtimeSession, appSession, project, includeWorkDetails, includeDetails: false,
+          canRename: !observer && canWriteResolvedAppSession(state, principal, appSession),
+          observer: observer || isObserverSessionForPrincipal(state, principal, appSession),
+        }),
+      };
+    },
+  });
 }
 
 function contentDispositionFileName(fileName: string): string {
@@ -6571,16 +6697,17 @@ function restrictedAssistantTimelineIndexes(
   return allowed;
 }
 
-const visibleTimelineCache = new WeakMap<NonNullable<CodexWebSession['timeline']>, { thread: CodexWebSession['thread']; items: NonNullable<CodexWebSession['timeline']> }>();
+const visibleTimelineCache = new WeakMap<NonNullable<CodexWebSession['timeline']>, { turns: CodexWebSession['thread']['turns']; items: NonNullable<CodexWebSession['timeline']> }>();
 function visibleSessionTimeline(timeline: CodexWebSession['timeline'], thread: CodexWebSession['thread'], includeWorkDetails: boolean): NonNullable<CodexWebSession['timeline']> {
   if (!timeline) return [];
   if (includeWorkDetails) return timeline;
-  const cached = visibleTimelineCache.get(timeline);
-  if (cached?.thread === thread) return cached.items;
+  const cacheable = Object.isFrozen(timeline) && Object.isFrozen(thread?.turns);
+  const cached = cacheable ? visibleTimelineCache.get(timeline) : undefined;
+  if (cached && cached.turns === thread?.turns) return cached.items;
   const allowed = restrictedAssistantTimelineIndexes(timeline, thread);
   const items = timeline.filter((entry, index) => !(entry.role === 'system' && entry.severity !== 'error')
     && (entry.role !== 'assistant' || allowed.has(index)));
-  visibleTimelineCache.set(timeline, { thread, items });
+  if (cacheable) visibleTimelineCache.set(timeline, { turns: thread?.turns, items });
   return items;
 }
 
@@ -6664,15 +6791,15 @@ function presentStartTurnResultForUser({
   };
 }
 
-function writeSessionListPage(
+async function writeSessionListPage(
   response: ServerResponse,
   url: URL,
   items: Array<Record<string, unknown>>,
-  context: { principalId: string; scope: string },
+  context: { principalId: string; scope: string; attentionOwnerId: string; sessionAttentionStore: FileSessionAttentionStore; accessRevision?: string },
   catalogItems: Array<Record<string, unknown>> = items,
   directoryComplete = true,
   presentItem: (item: Record<string, unknown>) => unknown = (item) => item,
-): void {
+): Promise<void> {
   try {
     const query = (url.searchParams.get('q') ?? '').trim().toLocaleLowerCase().slice(0, 300);
     const activity = url.searchParams.get('activity') ?? '';
@@ -6681,16 +6808,30 @@ function writeSessionListPage(
       && (!activity || item.activityState === activity));
     const page = paginateSessionList(filtered, {
       cursor: url.searchParams.get('cursor'),
+      windowCursor: url.searchParams.get('window'),
+      windowScope: crypto.createHash('sha256').update(JSON.stringify([
+        context.scope, normalizeOptionalString(url.searchParams.get('projectId')),
+        normalizeOptionalString(url.searchParams.get('cwd')), query, activity,
+      ])).digest('base64url'),
+      anchorId: url.searchParams.get('anchor'),
+      anchorOffset: url.searchParams.get('anchorOffset'),
       limit: url.searchParams.get('limit'),
       principalId: context.principalId,
       scope: `${context.scope}|q=${query}|activity=${activity}`,
     });
+    const readTurnIds = page.items.length
+      ? await context.sessionAttentionStore.readMany(context.attentionOwnerId, page.items.map(item => String(item.id)))
+      : new Map();
     writeJson(response, 200, {
       ...page,
-      items: page.items.map(presentItem),
+      items: page.items.map(item => {
+        const readTurnId = readTurnIds.get(String(item.id));
+        return presentItem(readTurnId ? { ...item, readTurnId } : item);
+      }),
       directoryComplete,
       indexing: !directoryComplete,
-      ...(!directoryComplete ? { nextCursor: null } : {}),
+      ...(!directoryComplete ? { nextCursor: null, window: null } : {}),
+      ...(context.accessRevision ? { accessRevision: context.accessRevision } : {}),
       ...summarizeSessionList(catalogItems),
     });
   } catch (error) {
@@ -8439,6 +8580,7 @@ function writeErrorResponse({
   response: ServerResponse;
   error: unknown;
 }): void {
+  if ((response.destroyed || response.closed) && error instanceof Error && error.name === 'AbortError') return;
   if (error instanceof LastAdministratorError) error = createHttpError(409, error.code, error.message);
   if (error instanceof Error && 'code' in error && error.code === 'approval_not_found') {
     error = createHttpError(404, 'approval_not_found', 'This approval is no longer available. Refresh the session.');
@@ -8448,6 +8590,7 @@ function writeErrorResponse({
     return;
   }
   if (isHttpError(error)) {
+    if (error.code === 'session_history_busy') response.setHeader('Retry-After', '1');
     writeRequestLog({
       level: error.statusCode >= 500 ? 'error' : 'warn',
       method: request.method ?? 'GET',

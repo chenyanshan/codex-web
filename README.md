@@ -433,6 +433,16 @@ The backend returns the actual `localPath` and validates attachment paths
 against allowed upload roots before starting a turn. Images are passed to Codex
 as local images; other files are listed in the turn prompt with local paths.
 
+Generated downloads should go in an ordinary project directory such as
+`<project-cwd>/artifacts/`, with an explicit Markdown link in the assistant reply.
+The entire project `uploads/` directory is reserved for managed attachments;
+a file directly in `uploads/` is not accessible just because it exists or is
+linked in a reply. For an existing misplaced output, ask Codex to copy the
+requested file to `artifacts/`, preserve the original, avoid overwriting a
+different file, and return a new link. Do not guess a user ID or relax attachment
+ownership checks. The file viewer uses the same neutral access error for missing
+and out-of-scope paths; it does not establish that a file was deleted.
+
 Upload limits:
 
 ```text

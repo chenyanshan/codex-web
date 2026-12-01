@@ -1,0 +1,112 @@
+.long-message-reader {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text);
+}
+
+.long-message-toolbar,
+.long-message-actions,
+.long-message-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.long-message-toolbar {
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.long-message-actions {
+  margin-inline-start: auto;
+}
+
+.long-message-page {
+  box-sizing: border-box;
+  block-size: clamp(128px, 38dvh, 320px);
+  max-width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--code-border);
+  border-radius: 8px;
+  background: var(--code-bg);
+  color: var(--code-text);
+  font: var(--message-font-size, 13px)/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+
+.long-message-nav {
+  justify-content: flex-start;
+  font-variant-numeric: tabular-nums;
+}
+
+.long-message-page-number {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.long-message-page-number input {
+  width: 4.5em;
+  min-height: 44px;
+  padding-inline: 6px;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.long-message-reader button {
+  min-height: 44px;
+}
+
+.long-message-reader [hidden] {
+  display: none;
+}
+
+.long-message-reader :focus-visible {
+  outline: 2px solid var(--info);
+  outline-offset: 2px;
+}
+
+.long-message-feedback {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+@media (max-width: 480px) {
+  .long-message-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .long-message-actions {
+    grid-area: 2 / 1 / 3 / -1;
+    margin-inline-start: 0;
+  }
+
+  .long-message-page {
+    block-size: clamp(120px, 33dvh, 208px);
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .long-message-reader button,
+  .long-message-page-number input {
+    min-height: 32px;
+  }
+  .long-message-page-number input {
+    font-size: 13px;
+  }
+}

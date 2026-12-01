@@ -1,8 +1,12 @@
 (function initializeNetworkRecovery(globalScope) {
   function retryable(error) {
     const status = Number(error?.status);
-    if (status) return [408, 425, 429, 500, 502, 503, 504].includes(status);
+    if (status) return [408, 425, 429].includes(status) || status >= 500 && status < 600 && ![501, 505].includes(status);
     return error?.name === 'TimeoutError' || /load failed|network|fetch|terminated|abort|connection|offline/i.test(String(error?.message || error || ''));
+  }
+
+  function recoveryDelay(failures) {
+    return Math.min(30000, 1000 * 2 ** (Math.min(failures, 6) - 1));
   }
   function bounded(task, { signal, timeoutMs = 12000 } = {}) {
     const controller = new AbortController();
@@ -147,8 +151,12 @@
     let recoveredSequence = 0;
     let checking = null;
     let checkingOwner = '';
+    let retryAt = 0;
+    let incompleteChecks = 0;
     function ticket() {
-      if (currentOwner !== owner()) { currentOwner = owner(); failures.clear(); sequence += 1; }
+      if (currentOwner !== owner()) {
+        currentOwner = owner(); failures.clear(); sequence += 1; retryAt = 0; incompleteChecks = 0;
+      }
       return { owner: currentOwner, sequence };
     }
     const current = snapshot => snapshot?.owner === ticket().owner;
@@ -173,10 +181,11 @@
       const last = [...failures.values()].reverse().find(failure => failure.status) || [...failures.values()].at(-1);
       return [t('Connection interrupted'), last.status ? `HTTP ${last.status}` : '', t('Reconnecting')].filter(Boolean).join(' · ');
     }
-    function check() {
+    function check({ automatic = false } = {}) {
       if (!canCheck()) return Promise.resolve();
       const snapshot = ticket();
       if (checking && checkingOwner === snapshot.owner) return checking;
+      if (automatic && Date.now() < retryAt) return Promise.resolve();
       checkingOwner = snapshot.owner;
       const task = (async () => {
         try {
@@ -193,7 +202,13 @@
           if (recovering && !failures.size) recoveredSequence = ++sequence;
           changed();
         } catch (error) { failed('probe', error, snapshot); }
-      })().finally(() => { if (checking === task) checking = null; });
+      })().finally(() => {
+        if (checking !== task) return;
+        checking = null;
+        if (!current(snapshot)) return;
+        incompleteChecks = failures.size ? incompleteChecks + 1 : 0;
+        retryAt = Date.now() + recoveryDelay(Math.max(1, incompleteChecks));
+      });
       checking = task;
       return task;
     }
@@ -233,18 +248,27 @@
       replayActiveTurnAfterPrincipalConfirmation, resolvePendingWorkDetailsPolicy, refreshProjectsList, refreshSessionsList,
       applyGlobalSettingsPayload, initializeDefaultThreadSettingsFromCodex, restoreWorkspaceStateFromCache, applySessionSettings,
       syncRuntimeStatusFromSession, restoreTurnEventCursor, applyDefaultSettings, connectActiveTurnStream, reconcileCurrentSessionInBackground,
-      drainSubmissionOutbox, handleApiError, wasWorkspaceRestored, t, escapeHtml } = context;
+      drainSubmissionOutbox, handleApiError, wasWorkspaceRestored, t, escapeHtml, currentSessionScope = () => 'all',
+      canRestoreAutomatically = () => globalScope.navigator?.onLine !== false && globalScope.document?.visibilityState !== 'hidden' } = context;
     let pending = null;
-    let pendingKey = '';
-    let failed = false;
-    let lastRecoveryAt = 0;
+    let recoveryOwner = '';
+    let failures = 0;
+    let retryAt = 0;
     let modelsPending = null;
     let modelsKey = '';
-    let scheduledRecovery = null;
-    let scheduledKey = '';
+    let scheduled = null;
     const key = () => `${getGeneration()}:${state.token}`;
     const valid = (generation, token) => isAuthRequestCurrent(generation) && state.token === token;
-    const needsRecovery = () => Boolean(state.token && (failed || state.authSession?.id === 'cached'));
+    const needsRecovery = () => Boolean(state.token && (recoveryOwner === key() && failures || state.authSession?.id === 'cached'));
+    function restoreFeedback() {
+      return { pending: pending?.owner === key() && pending.verifying, failed: recoveryOwner === key() && failures > 0 };
+    }
+    function cancelScheduled() {
+      if (!scheduled) return;
+      clearTimeout(scheduled.timer);
+      scheduled.resolve(false);
+      scheduled = null;
+    }
     function applyStartupDefaults() {
       const retained = Object.fromEntries(Object.keys(state.draftSettingsEdited || {}).map((field) => [field, state[field]]));
       applyDefaultSettings();
@@ -266,7 +290,7 @@
         } catch (error) {
           if (!valid(generation, token)) return;
           state.modelsError = 'Models could not be loaded.';
-          if ([401, 403].includes(error?.status)) handleApiError(error, { auth: true });
+          if (error?.status === 401) handleApiError(error, { auth: true });
         } finally {
           if (valid(generation, token)) { state.modelsLoading = false; render(); }
         }
@@ -281,46 +305,82 @@
     function restore({ automatic = false } = {}) {
       if (!state.token) return Promise.resolve(false);
       const owner = key();
-      if (pending && pendingKey === owner) return pending;
-      if (automatic && Date.now() - lastRecoveryAt < 1000) {
-        if (scheduledRecovery && scheduledKey === owner) return scheduledRecovery;
-        scheduledKey = owner;
-        const deferred = new Promise((resolve) => setTimeout(() => resolve(key() === owner && needsRecovery() ? restore() : false), 1000 - (Date.now() - lastRecoveryAt)))
-          .finally(() => { if (scheduledRecovery === deferred) scheduledRecovery = null; });
-        scheduledRecovery = deferred; return deferred;
+      if (recoveryOwner !== owner) {
+        cancelScheduled();
+        pending?.controller.abort();
+        recoveryOwner = owner;
+        failures = 0;
+        retryAt = 0;
       }
-      lastRecoveryAt = Date.now(); pendingKey = owner;
-      const task = restoreOnce().finally(() => { if (pending === task) pending = null; });
-      pending = task;
-      return task;
+      if (pending?.owner === owner) return pending.promise;
+      if (automatic && !canRestoreAutomatically()) return Promise.resolve(false);
+      const delay = retryAt - Date.now();
+      if (automatic && delay > 0) {
+        if (scheduled) return scheduled.promise;
+        const deferred = {};
+        deferred.promise = new Promise(resolve => { deferred.resolve = resolve; });
+        deferred.timer = setTimeout(() => {
+          scheduled = null;
+          deferred.resolve(key() === owner && canRestoreAutomatically() && needsRecovery() ? restore() : false);
+        }, delay);
+        scheduled = deferred;
+        return deferred.promise;
+      }
+      cancelScheduled();
+      const attempt = { owner, controller: new AbortController(), verifying: true, promise: null };
+      pending = attempt;
+      let begin;
+      attempt.promise = new Promise(resolve => { begin = resolve; })
+        .finally(() => { if (pending === attempt) pending = null; });
+      begin(restoreOnce(attempt));
+      return attempt.promise;
     }
-    async function restoreOnce() {
+    async function restoreOnce(attempt) {
       const generation = getGeneration(); const token = state.token;
       const current = () => valid(generation, token);
-      try {
-        state.status = 'Restoring session'; render();
-        const requests = Object.fromEntries(['auth/me', 'settings', 'models', 'projects', 'sessions'].map((path) => {
-          const request = apiFetch(`/api/${path}`); void request.catch(() => {}); return [path, request];
-        }));
-        const { session } = await requests['auth/me'];
-        if (!current()) return false;
+      const { signal } = attempt.controller;
+      const authError = error => { if (current() && error?.status === 401) handleApiError(error, { auth: true }); };
+      if (!state.pendingTurn) { state.status = 'Restoring session'; state.statusTone = 'warn'; }
+      render();
+      const requests = Object.fromEntries(['auth/me', 'settings', 'models', 'projects'].map((path) => {
+        const request = apiFetch(`/api/${path}`, { signal }); void request.catch(() => {}); return [path, request];
+      }));
+      const confirmation = requests['auth/me'].then(({ session }) => {
+        if (!current() || signal.aborted) return false;
+        if (!session?.id) throw new Error('Authentication session missing.');
         const wasPending = isCachedAuthPrincipalPending();
-        state.authSession = session; failed = false;
+        state.authSession = session;
+        failures = 0;
+        retryAt = 0;
+        attempt.verifying = false;
         try { localStorage.setItem('codexWebDraftOwner', JSON.stringify({ owner: currentSubmissionOwnerKey(), token })); } catch {}
         if (wasPending) replayActiveTurnAfterPrincipalConfirmation();
         resolvePendingWorkDetailsPolicy();
-        state.status = 'Syncing sessions'; state.statusTone = 'warn'; state.error = '';
-        void requests.settings.then((payload) => { if (current()) applyGlobalSettingsPayload(payload); }).catch((error) => {
-          if (current() && [401, 403].includes(error?.status)) handleApiError(error, { auth: true });
-        });
+        if (state.status === 'Restoring session') state.status = 'Syncing sessions';
+        return true;
+      }).catch(error => {
+        attempt.verifying = false;
+        attempt.controller.abort();
+        if (!current()) return false;
+        if ([401, 403].includes(error?.status)) {
+          handleApiError(error, { auth: true });
+        } else {
+          retryAt = Date.now() + recoveryDelay(++failures);
+          if (state.status === 'Restoring session') state.status = 'Offline';
+          render();
+        }
+        return false;
+      });
+      // Read the list alongside the identity check. The list controller owns its
+      // request and waits for confirmation before applying results or errors.
+      const list = refreshSessionsList({ renderAfter: true, scope: currentSessionScope(), confirmation }).catch(authError);
+      if (!await confirmation || !current()) return false;
+      try {
+        void requests.settings.then((payload) => { if (current()) applyGlobalSettingsPayload(payload); }).catch(authError);
         void loadModels(requests.models);
-        void refreshProjectsList({ renderAfter: true, request: requests.projects }).catch((error) => {
-          if (current() && [401, 403].includes(error?.status)) handleApiError(error, { auth: true });
-        });
+        void refreshProjectsList({ renderAfter: true, request: requests.projects }).catch(authError);
         render();
-        await refreshSessionsList({ renderAfter: true, scope: 'all', request: requests.sessions }).catch((error) => {
-          if (current() && [401, 403].includes(error?.status)) handleApiError(error, { auth: true });
-        });
+        await list;
         if (!current()) return false;
         if (!state.sessionId) restoreWorkspaceStateFromCache();
         if (state.sessionId && state.currentSession) {
@@ -328,7 +388,7 @@
           const runtimeStatus = syncRuntimeStatusFromSession(state.currentSession, { source: 'stale' });
           if (runtimeStatus.activeTurnId) restoreTurnEventCursor(state.sessionId, runtimeStatus.activeTurnId);
         } else applyStartupDefaults();
-        if (!state.pendingTurn) { state.status = 'Ready'; state.statusTone = 'success'; }
+        if (!state.pendingTurn && state.status === 'Syncing sessions') { state.status = 'Ready'; state.statusTone = 'success'; }
         render();
         if (state.sessionId && wasWorkspaceRestored()) {
           const sessionId = state.sessionId;
@@ -340,16 +400,11 @@
         void drainSubmissionOutbox({ force: true });
         return true;
       } catch (error) {
-        if (!current()) return false;
-        if ([401, 403].includes(error?.status)) { failed = false; handleApiError(error, { auth: true }); return false; }
-        failed = true;
-        state.sessionsLoading = false; state.sessionsLoadingScope = null;
-        state.sessionsError = 'Could not update sessions.';
-        state.status = 'Offline'; state.statusTone = 'warn'; state.error = error?.message || 'Could not reconnect';
-        render(); return false;
+        authError(error);
+        return false;
       }
     }
-    return { restore, needsRecovery, loadModels, modelFeedback };
+    return { restore, restoreFeedback, needsRecovery, loadModels, modelFeedback };
   }
   function activityLabel(state, t) {
     const a = state.currentSession?.turnActivity;

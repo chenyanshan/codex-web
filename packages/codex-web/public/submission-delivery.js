@@ -32,6 +32,48 @@
       ...(entry.attachments.length ? { attachmentIds: entry.attachments.map(item => item.id), attachments: entry.attachments } : {}) };
   }
 
+  function detachedEntries(entries, sessionId, owns) {
+    return Array.from(entries).filter(entry => entry.detachedHistory && (entry.resolvedSessionId || entry.sessionId) === sessionId && owns(entry));
+  }
+
+  function restoreDetachedRows(rows, authority, entries, project) {
+    if (!entries.length) return rows;
+    const { stableIds } = globalThis.CodexWebTimelineReconciliation;
+    const confirmed = new Set((authority || rows).filter(row => row?.meta !== 'pending').flatMap(stableIds));
+    const pending = new Map();
+    rows.forEach((row, index) => { if (row?.meta === 'pending' && row.submissionId) pending.set(row.submissionId, index); });
+    let restored = rows;
+    for (const entry of entries) {
+      const receipt = entry.acceptedReceipt;
+      const row = { ...project(entry), ...(receipt ? { deliveryLabel: 'Server received',
+        ...(receipt.clientMessageId ? { clientMessageId: receipt.clientMessageId } : {}),
+        ...(receipt.turnId ? { turnId: receipt.turnId } : {}),
+      } : {}) };
+      const index = pending.get(entry.id);
+      if (stableIds(row).some(id => confirmed.has(id))) {
+        if (index != null) {
+          if (restored === rows) restored = rows.slice();
+          restored[index] = null;
+        }
+        continue;
+      }
+      if (index != null && !rows[index].contentPreview && rows[index].deliveryLabel === row.deliveryLabel) continue;
+      if (restored === rows) restored = rows.slice();
+      if (index == null) restored.push(row);
+      else restored[index] = row;
+    }
+    return restored === rows ? rows : restored.filter(Boolean);
+  }
+
+  function persistedReceipts(entries, timeline, history, project) {
+    const accepted = entries.filter(entry => entry.status === 'submitted');
+    if (!accepted.length) return [];
+    const { stableIds } = globalThis.CodexWebTimelineReconciliation;
+    const ids = new Set([...timeline, ...history].filter(row => row?.role === 'user' && row.meta !== 'pending').flatMap(stableIds));
+    return accepted.filter(entry => ids.has(entry.acceptedReceipt?.clientMessageId)
+      || stableIds(project(entry)).some(id => ids.has(id)));
+  }
+
   function createController({ get, owns, save, request, controllers, generation, timeoutMs, retryDelay, schedule, changed, accepted, failed, reset, defer, authError, storageError }) {
     const acceptedReceipts = new Map();
     async function deliver(id, { interactive = false, force = false } = {}) {
@@ -122,5 +164,5 @@
     }
     return { deliver };
   }
-  globalScope.CodexWebSubmissionDelivery = { createController };
+  globalScope.CodexWebSubmissionDelivery = { createController, detachedEntries, restoreDetachedRows, persistedReceipts };
 })(globalThis);

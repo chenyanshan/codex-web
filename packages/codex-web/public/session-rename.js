@@ -1,10 +1,10 @@
 (function initializeSessionRename(globalScope) {
-  function createController({ state, t, escapeHtml, escapeAttribute, render, listen, apiFetch, isReadOnly, isShare, rememberFocus, restoreFocus, applyName }) {
+  function createController({ state, t, escapeHtml, escapeAttribute, render, listen, apiFetch, isReadOnly, isShare, rememberFocus, restoreFocus, applyName, canRename }) {
     let dialog = null;
     let revision = 0;
     const changes = new Map();
-    const canOpen = () => Boolean(state.sessionId && !state.draftSessionActive && !isShare() && !isReadOnly(state.currentSession)
-      && state.currentSession?.canRename !== false && (state.authSession?.principal?.mode !== 'multi' || state.currentSession?.canRename === true));
+    const canOpen = canRename || (() => Boolean(state.sessionId && !state.draftSessionActive && !isShare() && !isReadOnly(state.currentSession)
+      && state.currentSession?.canRename !== false && (state.authSession?.principal?.mode !== 'multi' || state.currentSession?.canRename === true)));
     function invalidate() { dialog = null; }
     function close() { if (dialog?.saving) return; invalidate(); restoreFocus(); render(); }
     function open() {
@@ -68,7 +68,6 @@
     }
     function bind() {
       const connect = (id, event, handler) => { const node = document.querySelector(`#${id}`); if (node) listen(node, event, handler); };
-      connect('rename-session-button', 'click', open);
       connect('cancel-session-name', 'click', close);
       connect('session-name-form', 'submit', save);
       connect('session-name-input', 'input', (event) => {
@@ -80,5 +79,5 @@
     }
     return { canOpen, open, close, invalidate, capture, reconcile, bind, render: html, isOpen: () => Boolean(dialog) };
   }
-  globalScope.CodexWebSessionRename = { createController };
+  globalScope.CodexWebSessionRename = { createController, createRenderer: createController };
 })(globalThis);

@@ -31,29 +31,29 @@ node scripts/diagnostics/browser-allocation-profile.mjs --help
 node --test scripts/diagnostics/browser-allocation-profile.test.mjs
 ```
 
-## Dedicated synthetic soak
+## Dedicated synthetic before/after soak
 
-`browser-soak.mjs` runs a synthetic fixture in a dedicated Chromium instance on a random localhost port. It rejects non-fixture browser traffic, uses a shared synthetic account across two isolated tabs, and never connects to production. It is deliberately excluded from the default test suite.
-
-```sh
-node scripts/diagnostics/browser-soak.mjs --duration-seconds=1800 --output=test-results/soak-current
-```
-
-Defaults: 30-second cycles, 30-minute requested workload, 1 GiB per-tab JS heap limit, 2 GiB dedicated browser process-tree RSS limit. `--cycle-seconds=30` and `--browser-rss-limit-mib=2048` can override the cycle delay and RSS limit. macOS host memory pressure level >=2 refuses startup or stops the dedicated test browser. The guard checks startup, samples and every two seconds; it never stops user processes. Failure/pressure observations are written to the summary. Unsupported/unreadable host pressure is not claimed as healthy.
-
-Each cycle activates both tabs, switches sessions, delivers roughly 120 KiB of incremental assistant output via real fixture SSE, emits completion, switches away, then collects garbage and metrics. Tab 0 stays alive; tab 1 reloads every third cycle. Headless Chromium reports tabs natively visible, so an isolated init script drives visibility/focus events; this does not reproduce OS suspension. The fixture restores fixed history after switching; it is not a production app-server workload.
-
-Output includes `samples.json`, `samples.csv`, `summary.json`, fixture logs and initial/middle/final heap snapshots for both tabs. Snapshots are capped at 256 MiB each. CDP records JS heap, DOM and listener counts; request tracking records status/timeline counts, one-second request peaks, concurrent requests and SSE requests. Process RSS is the sum of the dedicated browser tree, **not per-tab memory**, and can double-count shared pages. GC and snapshots perturb timing. Heap growth during output must be distinguished from retention after completion/switch/GC.
-
-For a before/after comparison, extract the baseline public directory to a temporary location without overwriting the worktree:
+`browser-soak.mjs` opens one persistent page in a fresh headless Chromium instance. A loopback server delivers fixed synthetic history and real SSE. The browser context blocks Service Workers and requests outside that origin. The report contains asset hashes, version and counters. It never reads a user profile or a production Codex session.
 
 ```sh
-baseline_dir=$(mktemp -d)
-git archive HEAD packages/codex-web/public | tar -x -C "$baseline_dir"
-node scripts/diagnostics/browser-soak.mjs --duration-seconds=1800 --cycle-seconds=30 --public-root="$baseline_dir/packages/codex-web/public" --output=test-results/soak-before
-node scripts/diagnostics/browser-soak.mjs --duration-seconds=1800 --cycle-seconds=30 --output=test-results/soak-after
+node --test scripts/diagnostics/browser-soak.test.mjs scripts/diagnostics/browser-allocation-profile.test.mjs
+node scripts/diagnostics/browser-soak.mjs --preflight-only --public-root=/tmp/before/public
 ```
 
-Run sequentially under comparable, healthy host conditions. Record the baseline commit separately; the summary records the source directory/hash, harness checkout HEAD/dirty status and browser version. Keep all parameters, browser version and workload the same. Artifacts under `test-results/` are gitignored. Compare the persistent tab separately from the reloaded tab. No universal retained-heap slope pass threshold is asserted by this harness.
+The preflight command validates the snapshot, records the pressure level, and exits successfully only when macOS reports level 1. It starts no browser. Check that the host stays at level 1 before launching each run. If bundled Chromium is unavailable, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to the same Chrome binary for both runs.
 
-This change was checked with short 12/15/24-second fixture smoke runs. The intended 30-minute comparison was **not performed in this session** because the host reported macOS memory-pressure warning. Short smoke success does not establish long-run memory stability or explain the historical production crashes.
+Use immutable public snapshots from the same build mode. Run them sequentially, with an unused output directory per run.
+
+```sh
+node scripts/diagnostics/browser-soak.mjs --duration-seconds=1800 --cycle-seconds=30 --public-root=/tmp/before/public --output=test-results/soak-before
+node scripts/diagnostics/browser-soak.mjs --duration-seconds=1800 --cycle-seconds=30 --public-root=/tmp/after/public --output=test-results/soak-after
+node scripts/diagnostics/browser-soak-report.mjs test-results/soak-before test-results/soak-after > test-results/soak-comparison.md
+```
+
+The default schedule is 60 cycles in 30 minutes. Each opens the same latest history page of a fixed 240-row session, uses a unique turn ID, sends 64 Markdown-rich deltas at nominal 20 ms intervals, verifies a new DOM acknowledgement and reply marker, completes the turn, waits for status and history reconciliation, then switches to the idle session. The fixture returns the completed turn and its authoritative text on subsequent reads and rejects any reconnect after completion. The smoke option `--verify-reader` checks the visible live tail inline or through the actual in-card reader. Use it on both snapshots in a separate short run, for example with `--duration-seconds=24 --cycle-seconds=12`.
+
+The output contains `samples.jsonl` and `summary.json`. Samples capture output, completion, navigation, and post-GC separately, plus initial and final idle GC checkpoints. They include JS isolate heap, DOM/listener counters, request counts and concurrency, and OS browser-tree RSS. Renderer RSS is available only when a page trace marker matches the main frame and the OS PID also matches Chromium's renderer list and the dedicated browser process tree. Missing or unverified mappings produce null. Summed tree RSS can count shared pages repeatedly. RSS includes both JS and native resident memory. The counters do not measure physical footprint or retaining paths.
+
+Each run stops on macOS pressure levels other than 1, unavailable pressure/RSS measurements, 256 MiB JS isolate heap, 1 GiB dedicated browser-tree RSS, fixture errors or workload overruns. A two-second watchdog and phase checks enforce these sampled limits. The dedicated browser is terminated on failure. No snapshots, reloads or allocation profiles run during the measured workload. Use the separate allocation recorder for stack evidence.
+
+The comparison rejects incomplete or mismatched runs, asset identity or lifecycle failures, and gaps in phase samples. It reports sampled values at equivalent points. This workload isolates page rendering and idle retention under fixed synthetic conditions. Its scope excludes the production app-server, actual old-tab crashes, mobile OS suspension, and manual deep pagination.

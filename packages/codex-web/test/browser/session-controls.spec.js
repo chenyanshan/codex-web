@@ -53,3 +53,47 @@ test('compact running header and circular latest control remain usable with long
   await expect.poll(() => interrupts).toBe(1);
   expect(errors).toEqual([]);
 });
+
+test('pending Stop stays with the requested turn when a different session opens', async ({ page }, info) => {
+  test.skip(info.project.name !== 'desktop');
+  await page.addInitScript(() => {
+    localStorage.setItem('codexWebToken', 'browser-stop-navigation');
+    localStorage.setItem('codexWebLanguage', 'en');
+  });
+  let finish;
+  const held = new Promise(resolve => { finish = resolve; });
+  let requests = 0;
+  const interrupt = '/api/turns/turn_browser_active/interrupt';
+  await page.route(`**${interrupt}`, async route => {
+    requests++;
+    if (requests === 1) {
+      await held;
+      return route.fulfill({ status: 503, json: { message: 'Previous turn interruption failed' } });
+    }
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.goto('/');
+  const running = page.locator('button[data-session-id="session_browser_fixture"]');
+  const idle = page.locator('button[data-session-id="session_browser_idle"]');
+  await running.click();
+  const stop = page.locator('#visible-stop-button');
+  await stop.click();
+  await expect(stop).toBeDisabled();
+  await expect(stop).toHaveAttribute('aria-busy', 'true');
+  await expect.poll(() => requests).toBe(1);
+
+  await idle.click();
+  await expect(page.locator('.chat-title-stack')).toContainText('Idle quality gate fixture');
+  await expect(stop).toBeHidden();
+  const response = page.waitForResponse(result => result.url().endsWith(interrupt));
+  finish();
+  expect((await response).status()).toBe(503);
+  await expect(page.locator('.composer-error')).toHaveCount(0);
+  await expect(page.locator('.composer-status')).not.toContainText('HTTP 503');
+
+  await running.click();
+  await expect(stop).toBeEnabled();
+  await stop.click();
+  await expect.poll(() => requests).toBe(2);
+  await expect(page.locator('.composer-error')).toHaveCount(0);
+});

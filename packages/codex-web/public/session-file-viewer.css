@@ -1,0 +1,291 @@
+.session-file-viewer {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px;
+}
+
+.session-file-document {
+  width: 100%;
+  margin: 0 auto;
+  padding: 16px 12px 48px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.session-file-viewer {
+  background: var(--panel);
+}
+
+.page-nav-action .button-icon {
+  width: 19px;
+  height: 19px;
+}
+
+.page-nav-action {
+  width: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.session-file-frame {
+  display: block;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: var(--bg);
+}
+
+.session-file-viewer:has(.session-file-frame) {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.session-file-download-feedback[data-phase="error"] {
+  color: var(--danger);
+}
+
+.session-file-download-feedback[hidden],
+#cancel-session-file-download[hidden] {
+  display: none;
+}
+
+.session-file-topbar .page-nav {
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+}
+
+.session-file-topbar .page-back-button {
+  min-height: 44px;
+}
+
+.session-file-title-stack {
+  min-width: 0;
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+}
+
+.session-file-title-stack .page-title {
+  max-width: 100%;
+}
+
+.session-file-activity {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--success);
+  font-size: 10px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-file-activity[data-state="waiting_approval"] {
+  color: var(--warn);
+}
+
+.session-file-error,
+.session-file-generic {
+  min-height: min(320px, 54dvh);
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.session-file-error strong {
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.session-file-generic strong {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+
+.session-file-generic .compact-button {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.session-file-image-stage {
+  min-height: 100%;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  background: var(--bg);
+}
+
+.session-file-image {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+/* File previews have a reading rhythm independent of chat message density. */
+.session-file-document.markdown-body {
+  --focus: var(--info);
+  display: block;
+  min-width: 0;
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1.65;
+}
+
+.session-file-document.markdown-body > * {
+  margin: 0 0 16px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.session-file-document.markdown-body :is(h1, h2, h3, h4, h5, h6) {
+  margin: 24px 0 16px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.session-file-document.markdown-body h1 {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 32px;
+}
+
+.session-file-document.markdown-body h2 {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 24px;
+}
+
+.session-file-document.markdown-body h3 {
+  margin-top: 24px;
+  font-size: 20px;
+}
+
+.session-file-document.markdown-body :is(h4, h5, h6) {
+  margin-top: 24px;
+  font-size: 16px;
+}
+
+.session-file-document.markdown-body > :first-child {
+  margin-top: 0;
+}
+
+.session-file-document.markdown-body :is(ul, ol) {
+  padding-left: 1.75em;
+}
+
+.session-file-document.markdown-body :is(li + li, li > ul, li > ol, li > p + p) {
+  margin-top: 4px;
+}
+
+.session-file-document.markdown-body blockquote {
+  padding: 0 16px;
+  border-left: 4px solid var(--border-strong);
+  background: transparent;
+  color: var(--muted);
+}
+
+.session-file-document.markdown-body .markdown-table {
+  margin: 16px 0;
+  overscroll-behavior-x: contain;
+}
+
+.session-file-document.markdown-body :is(th, td) {
+  min-width: 140px;
+  padding: 8px 12px;
+  font-size: 16px;
+  line-height: 1.65;
+}
+
+.session-file-document.markdown-body th {
+  background: var(--panel);
+}
+
+.session-file-document.markdown-body tbody tr:nth-child(even) {
+  background: var(--bg);
+}
+
+.session-file-document.markdown-body .markdown-code {
+  margin: 16px 0;
+}
+
+.session-file-document.markdown-body .markdown-code figcaption {
+  padding: 8px 16px;
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  border-radius: 6px 6px 0 0;
+  background: var(--bg);
+  color: var(--muted);
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.session-file-document.markdown-body pre {
+  margin: 0;
+  padding: 16px;
+  font-size: 14px;
+  line-height: 1.65;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: none;
+  overscroll-behavior-x: contain;
+}
+
+.session-file-document.markdown-body figcaption + pre {
+  border-radius: 0 0 6px 6px;
+}
+
+.session-file-document.markdown-body :is(pre, pre code) {
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.session-file-document.markdown-body :is(pre, .markdown-table):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.session-file-document.markdown-body a {
+  color: var(--info);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.session-file-document.markdown-body code a {
+  color: inherit;
+}
+
+.session-file-document.markdown-body hr {
+  margin: 32px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+@media (max-width: 767px) {
+  .session-file-viewer:has(.session-file-document) {
+    padding: 0;
+  }
+
+  .session-file-document {
+    padding: 24px 16px 48px;
+  }
+
+  .session-file-document.markdown-body h1 {
+    font-size: 28px;
+  }
+}

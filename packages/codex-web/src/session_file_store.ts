@@ -66,6 +66,8 @@ interface ValidatedSessionFile {
 
 const HANDLE_TTL_MS = 6 * 60 * 60 * 1_000;
 const MAX_HANDLE_COUNT = 4_096;
+// Only whole-file buffers need a file-size limit. Streaming reads and capped
+// previews reserve bounded capacity regardless of the file's total size.
 const MAX_CONTENT_BYTES = 64 * 1024 * 1024;
 const MAX_ACTIVE_CONTENT_BYTES = 128 * 1024 * 1024;
 const MAX_ACTIVE_CONTENT_READS = 4;
@@ -195,7 +197,6 @@ export class FileSessionFileStore {
     try {
       validated = await validateSessionFile(scope, handle.absolutePath, handle.source);
       const file = metadataFromValidated(handle, validated);
-      if (file.sizeBytes > MAX_CONTENT_BYTES) throw new SessionFileTooLargeError();
       const preview = options.preview && (file.kind === 'markdown' || file.kind === 'html' || file.mimeType.startsWith('text/'));
       if (preview) {
         const size = Math.min(file.sizeBytes, 256 * 1024);

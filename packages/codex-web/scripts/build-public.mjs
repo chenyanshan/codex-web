@@ -5,12 +5,43 @@ import crypto from 'node:crypto';
 import { transform, version as esbuildVersion } from 'esbuild';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const bootDependenciesAsset = 'boot-dependencies.js';
+const classicDependenciesBlock = /<!-- Classic startup dependencies -->([\s\S]*?)<!-- End classic startup dependencies -->/u;
+const classicScriptTag = /<script data-cfasync="false" src="\/([\w-]+\.js)\?v=__CODEX_WEB_BUILD_ID__"><\/script>/gu;
+const workerDependencies = /const STARTUP_SCRIPT_PATHS = \[([\s\S]*?)\];/u;
 
-/** Emit independent, minified assets without changing the classic-script/module loading contract. */
+async function readStartupGraph(sourceRoot) {
+  const index = await fs.readFile(path.join(sourceRoot, 'index.html'), 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (index === null) return null;
+  const block = classicDependenciesBlock.exec(index);
+  const inputs = [...(block?.[1] || '').matchAll(classicScriptTag)].map(match => match[1]);
+  if (!inputs.length || new Set(inputs).size !== inputs.length || block[1].replace(classicScriptTag, '').trim()) {
+    throw new Error('Expected an ordered block of versioned classic startup scripts in index.html.');
+  }
+  const worker = await fs.readFile(path.join(sourceRoot, 'service-worker.js'), 'utf8');
+  const workerBlock = workerDependencies.exec(worker);
+  if (workerBlock?.[1].trim() !== inputs.map(name => `'/${name}',`).join('\n  ')) {
+    throw new Error('Service Worker startup dependencies differ from index.html.');
+  }
+  return {
+    inputs,
+    original: { 'index.html': index, 'service-worker.js': worker },
+    output: {
+      'index.html': index.replace(classicDependenciesBlock, `<script data-cfasync="false" src="/${bootDependenciesAsset}?v=__CODEX_WEB_BUILD_ID__"></script>`),
+      'service-worker.js': worker.replace(workerDependencies, `const STARTUP_SCRIPT_PATHS = ['/${bootDependenciesAsset}'];`),
+    },
+  };
+}
+
+/** Minify public assets and pack the ordered classic startup scripts for production. */
 export async function buildPublic({ sourceRoot = path.join(packageRoot, 'public'), outdir = path.join(packageRoot, 'dist/public') } = {}) {
+  const startup = await readStartupGraph(sourceRoot);
   const staging = `${outdir}.building-${crypto.randomUUID()}`;
   const emitted = [];
-  const manifest = { version: 1, esbuildVersion, builderHash: digest(await fs.readFile(fileURLToPath(import.meta.url))), assets: [] };
+  const manifest = { version: 2, esbuildVersion, builderHash: digest(await fs.readFile(fileURLToPath(import.meta.url))), assets: [], startupBundle: null };
   await fs.mkdir(staging, { recursive: true });
   try {
     const visit = async (relative = '') => {
@@ -19,10 +50,11 @@ export async function buildPublic({ sourceRoot = path.join(packageRoot, 'public'
         const name = path.join(relative, entry.name);
         if (entry.isDirectory()) { await fs.mkdir(path.join(staging, name), { recursive: true }); await visit(name); continue; }
         if (!entry.isFile()) throw new Error(`Public asset must be a regular file: ${name}`);
-        const source = await fs.readFile(path.join(sourceRoot, name));
-        let output = source;
+        const original = startup?.original[name];
+        const source = original === undefined ? await fs.readFile(path.join(sourceRoot, name)) : Buffer.from(original);
+        let output = startup?.output[name] === undefined ? source : Buffer.from(startup.output[name]);
         if (/\.(?:js|css)$/u.test(name)) {
-          const result = await transform(source.toString('utf8'), {
+          const result = await transform(output.toString('utf8'), {
             loader: name.endsWith('.css') ? 'css' : 'js',
             minify: true,
             // index.html loads app.js as a module: allow safe top-level name
@@ -43,6 +75,16 @@ export async function buildPublic({ sourceRoot = path.join(packageRoot, 'public'
       }
     };
     await visit();
+    if (startup) {
+      const parts = await Promise.all(startup.inputs.map(name => fs.readFile(path.join(staging, name), 'utf8')));
+      // Each input is already minified and self-contained. End the preceding
+      // statement explicitly to preserve classic script boundaries.
+      const bundle = Buffer.from(parts.join('\n;\n'));
+      await fs.writeFile(path.join(staging, bootDependenciesAsset), bundle);
+      manifest.startupBundle = { name: bootDependenciesAsset, inputs: startup.inputs, outputHash: digest(bundle) };
+      const sizes = new Map(emitted.map(asset => [asset.name, asset.sourceBytes]));
+      emitted.push({ name: bootDependenciesAsset, sourceBytes: startup.inputs.reduce((sum, name) => sum + sizes.get(name), 0), outputBytes: bundle.length });
+    }
     await fs.writeFile(path.join(staging, '.build-manifest.json'), JSON.stringify(manifest));
     await fs.rm(outdir, { recursive: true, force: true });
     await fs.rename(staging, outdir);
@@ -60,7 +102,7 @@ export async function verifyBuiltPublic({ sourceRoot = path.join(packageRoot, 'p
   let manifest;
   try { manifest = JSON.parse(await fs.readFile(path.join(outdir, '.build-manifest.json'), 'utf8')); }
   catch { throw stale('missing build manifest'); }
-  if (manifest.version !== 1 || manifest.esbuildVersion !== esbuildVersion || manifest.builderHash !== digest(await fs.readFile(fileURLToPath(import.meta.url))) || !Array.isArray(manifest.assets)) throw stale('build tool version');
+  if (manifest.version !== 2 || manifest.esbuildVersion !== esbuildVersion || manifest.builderHash !== digest(await fs.readFile(fileURLToPath(import.meta.url))) || !Array.isArray(manifest.assets)) throw stale('build tool version');
   const sourceNames = [];
   const visit = async (relative = '') => {
     for (const entry of await fs.readdir(path.join(sourceRoot, relative), { withFileTypes: true })) {
@@ -77,6 +119,16 @@ export async function verifyBuiltPublic({ sourceRoot = path.join(packageRoot, 'p
       if (digest(await fs.readFile(path.join(sourceRoot, asset.name))) !== asset.sourceHash
         || digest(await fs.readFile(path.join(outdir, asset.name))) !== asset.outputHash) throw stale(asset.name);
     } catch { throw stale(asset.name); }
+  }
+  const startup = await readStartupGraph(sourceRoot);
+  if (startup) {
+    try {
+      const bundle = manifest.startupBundle;
+      if (bundle.name !== bootDependenciesAsset || JSON.stringify(bundle.inputs) !== JSON.stringify(startup.inputs)
+        || digest(await fs.readFile(path.join(outdir, bootDependenciesAsset))) !== bundle.outputHash) throw stale(bootDependenciesAsset);
+    } catch { throw stale(bootDependenciesAsset); }
+  } else if (manifest.startupBundle !== null) {
+    throw stale(bootDependenciesAsset);
   }
   return manifest;
 }

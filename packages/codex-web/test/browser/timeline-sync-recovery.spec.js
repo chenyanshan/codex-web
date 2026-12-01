@@ -279,6 +279,40 @@ test('complete stream snapshots display canonical position instead of arrival or
   expect(texts.map(text => text.match(/Canonical position \d/)?.[0])).toEqual(['Canonical position 1', 'Canonical position 2']);
 });
 
+test('long snapshots publish complete history without progressively repainting it on reopen', async ({ page }, info) => {
+  const question = message('question', 'Recover the complete discussion', 'user');
+  const answers = Array.from({ length: 60 }, (_, index) => message(`replayed_${index}`, `Historical message ${index}: ${'Complete original content. '.repeat(80)}`.trim()));
+  let items = [question];
+  await fixture(page, () => items);
+  for (let pass = 0; pass < 3; pass++) {
+    const samples = await page.evaluate(async ({ turnId, answers }) => {
+      const api = globalThis.__syncRecovery;
+      api.applyTurnEvent({ type: 'turn.started', turnId }, null);
+      // Finish any scheduled live update before measuring the historical replay.
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const timeline = document.querySelector('#timeline');
+      const counts = [];
+      const observer = new MutationObserver(() => counts.push(timeline.querySelectorAll('.message-card.assistant').length));
+      observer.observe(timeline, { childList: true, subtree: true, characterData: true });
+      await api.applyTurnStreamControl({ type: 'stream.reset', snapshot: { complete: true, throughSequence: 60,
+        events: answers.map((answer, index) => ({ type: 'assistant.final', turnId, itemId: answer.id, text: answer.text, sequence: index + 1 })),
+      } }, turnId, api.state.streamAbortController);
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      observer.disconnect();
+      return counts;
+    }, { turnId, answers });
+    await expect(page.locator('#timeline .message-card.assistant')).toHaveCount(60);
+    if (pass === 0) expect(samples.length).toBeGreaterThan(0);
+    expect(samples.every(count => count === 60), `partial historical projections were displayed: ${samples}`).toBe(true);
+    expect(await page.locator('#timeline .message-card.assistant .markdown-body').allTextContents()).toEqual(answers.map(answer => answer.text));
+    items = [question, ...answers];
+    await page.evaluate(() => globalThis.__syncRecovery.selectSession('session_browser_idle'));
+    await page.evaluate(sessionId => globalThis.__syncRecovery.selectSession(sessionId), sessionId);
+    await expect(page.locator('#timeline .message-card.assistant')).toHaveCount(60);
+  }
+  await page.screenshot({ path: info.outputPath('complete-history-after-reopen.png'), animations: 'disabled' });
+});
+
 test('same stream epoch and sequence with a new generation repairs history without resurrecting old output', async ({ page }) => {
   let reset = false, repaired = 0;
   await fixture(page, () => [message('question', 'Generation change conversation', 'user')], async (route, url) => {
@@ -400,4 +434,37 @@ test('a compact delta version gap triggers repair without appending corrupt text
   expect(cached.streamCursor).toBeUndefined();
   repair.resolve();
   await expect(page.locator('#timeline')).toContainText('Complete repaired answer');
+});
+
+test('goal command receipt replaces its optimistic echo through refresh and reload', async ({ page }, info) => {
+  const text = '/goal Build both companion apps';
+  let items = [message('prior', 'Ready for a goal')];
+  let posts = 0;
+  await fixture(page, () => items, async (route, url) => {
+    if (!url.pathname.endsWith('/turns') || route.request().method() !== 'POST') return false;
+    posts++;
+    const id = route.request().postDataJSON().submissionId;
+    const clientMessageId = createHash('sha256').update(id).digest('hex').slice(0, 24);
+    items = [...items, { ...message('goal-user', text, 'user'), meta: 'command', clientMessageId },
+      { ...message('goal-confirmation', 'Goal set: Build both companion apps', 'system'), label: '/goal', meta: 'set' }];
+    await route.fulfill({ status: 202, json: {
+      submission: { id, status: 'submitted', sessionId, clientMessageId, turnId },
+      turnId, type: 'command', command: { name: 'goal', action: 'set', message: 'Goal set: Build both companion apps' },
+      session: { ...session, timeline: items, timelineComplete: true },
+    } });
+    return true;
+  });
+  await page.locator('#prompt-input').fill(text);
+  await page.locator('#send-button').click();
+  const echoes = page.locator('#timeline .message-card.user').filter({ hasText: text });
+  await expect(echoes).toHaveCount(1);
+  await expect(page.locator('#timeline')).toContainText('Goal set: Build both companion apps');
+  items.push(message('goal-progress', 'Both native clients are taking shape.'));
+  await page.evaluate(() => globalThis.__syncRecovery.handleComposerRefresh());
+  await expect(page.locator('#timeline')).toContainText('Both native clients are taking shape.');
+  await expect(echoes).toHaveCount(1);
+  await page.reload();
+  await expect(echoes).toHaveCount(1);
+  expect(posts).toBe(1);
+  await page.screenshot({ path: info.outputPath('goal-single-echo.png'), animations: 'disabled' });
 });

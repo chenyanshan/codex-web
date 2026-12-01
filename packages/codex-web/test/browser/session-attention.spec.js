@@ -2,6 +2,74 @@ import { expect, test } from '@playwright/test';
 
 test.use({ serviceWorkers: 'block' });
 
+test('opening a watched session cancels the old status read and shares the new one', async ({ page }, info) => {
+  test.skip(!['desktop', 'mobile-portrait'].includes(info.project.name));
+  const firstId = 'session_browser_history';
+  const targetId = 'session_browser_older';
+  const targetPath = `/api/sessions/${targetId}/status`;
+  const first = { id: firstId, cwd: '/Users/test/work', title: 'Open conversation', settings: {}, listOrderAt: 2 };
+  const target = { ...first, id: targetId, title: 'Watched conversation', listOrderAt: 1, activityState: 'running' };
+  const fresh = { ...target, activityState: null, activeTurnId: null };
+  const oldReply = Promise.withResolvers();
+  const freshReply = Promise.withResolvers();
+  let armed = false, reads = 0;
+  await page.addInitScript(path => {
+    localStorage.setItem('codexWebToken', 'browser-session-dots');
+    const originalFetch = window.fetch;
+    window.__watchedStatusSignals = [];
+    window.fetch = (request, options) => {
+      if (request === path) window.__watchedStatusSignals.push(options.signal);
+      return originalFetch(request, options);
+    };
+  }, targetPath);
+  await page.route('**/app.js*', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: `${await response.text()}\nglobalThis.__attentionNavigation = {
+      start() { globalThis.__watchedStatusSignals.length = 0; this.watching = refreshBackgroundSessionAttention(); },
+      repeat() { void refreshBackgroundSessionAttention(); },
+      calibrate() { void refreshCurrentSessionStatus(); },
+    };` });
+  });
+  await page.route(/\/api\/sessions(?:\?|$)/u, route => route.fulfill({ json: { items: [first, target] } }));
+  await page.route(`**${targetPath}`, async route => {
+    if (!armed) return route.fulfill({ json: { session: target } });
+    if (++reads === 1) {
+      await oldReply.promise;
+      return route.fulfill({ json: { session: { ...target, title: 'Stale watched title' } } }).catch(() => {});
+    }
+    await freshReply.promise;
+    return route.fulfill({ json: { session: fresh } });
+  });
+  await page.route(`**/api/sessions/${targetId}/timeline*`, route => route.fulfill({
+    json: { session: fresh, items: [{ id: 'watched-answer', kind: 'message', role: 'assistant', text: 'Fresh target history' }] },
+  }));
+  await page.goto('/');
+  const card = id => page.locator(`button[data-session-id="${id}"]`);
+  await card(firstId).click();
+  await expect(page.locator('#timeline')).toContainText('Latest browser answer');
+  if (info.project.name === 'mobile-portrait') await page.locator('#back-to-list-button').click();
+  armed = true;
+  try {
+    await page.evaluate(() => globalThis.__attentionNavigation.start());
+    await expect.poll(() => reads).toBe(1);
+    await page.evaluate(() => globalThis.__attentionNavigation.repeat());
+    expect(reads).toBe(1);
+    await card(targetId).click();
+    await expect.poll(() => reads).toBe(2);
+    await page.evaluate(() => globalThis.__attentionNavigation.watching);
+    expect(await page.evaluate(() => globalThis.__watchedStatusSignals.map(signal => signal.aborted))).toEqual([true, false]);
+    await page.evaluate(() => globalThis.__attentionNavigation.calibrate());
+    expect(await page.evaluate(() => globalThis.__watchedStatusSignals.length)).toBe(2);
+    freshReply.resolve();
+    await expect(page.locator('#timeline')).toContainText('Fresh target history');
+    expect(reads).toBe(2);
+  } finally {
+    oldReply.resolve();
+    freshReply.resolve();
+  }
+  await expect(page.locator('body')).not.toContainText('Stale watched title');
+});
+
 test('session dots distinguish running, unread, approval and failure without growing rows', async ({ page }, info) => {
   test.skip(!['desktop', 'mobile-portrait'].includes(info.project.name));
   const errors = [];

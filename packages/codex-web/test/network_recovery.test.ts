@@ -9,6 +9,14 @@ async function network(overrides = {}) {
   return context.CodexWebNetworkRecovery;
 }
 
+test('edge proxy 5xx failures recover without classifying authentication or input errors as retryable', async () => {
+  const api = await network();
+  for (const status of [408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 599]) {
+    assert.equal(api.retryable({ status }), true, `HTTP ${status} must preserve the running turn`);
+  }
+  for (const status of [400, 401, 403, 404, 409, 422, 501, 505, 600]) assert.equal(api.retryable({ status }), false);
+});
+
 test('ordinary request deadlines and caller cancellation settle non-cooperative requests', async () => {
   const api = await network();
   let signal: AbortSignal | null = null;
@@ -106,6 +114,33 @@ test('changing accounts isolates failure state and never waits for the old accou
   assert.match(connection.label(), /HTTP 504/u);
   probes[1](); await newProbe;
   connection.failed('status', { status: 502 }, oldTicket);
+  assert.equal(connection.label(), '');
+});
+
+test('automatic probes back off after partial recovery without delaying a manual check', async () => {
+  let now = 0;
+  let probes = 0;
+  let recovered = false;
+  const api = await network({ Date: { now: () => now } });
+  const connection = api.createConnectionState({
+    owner: () => 'device', state: { error: '', pendingTurn: false }, changed() {},
+    request: async () => { probes++; },
+    canCheck: () => true, recover: async () => recovered,
+  });
+  connection.failed('status', { status: 503 });
+  await connection.check({ automatic: true });
+  now = 999;
+  await connection.check({ automatic: true });
+  assert.equal(probes, 1);
+  assert.match(connection.label(), /HTTP 503/u);
+  now = 1000;
+  await connection.check({ automatic: true });
+  now = 2999;
+  await connection.check({ automatic: true });
+  assert.equal(probes, 2);
+  recovered = true;
+  await connection.check();
+  assert.equal(probes, 3);
   assert.equal(connection.label(), '');
 });
 
@@ -216,6 +251,75 @@ test('late models fill untouched defaults while preserving explicit draft reason
     assert.equal(state.reasoningEffort, edited ? 'low' : 'high');
     assert.equal(state.permissionPreset, edited ? 'read-only' : 'full-access');
   }
+});
+
+test('auth restore failure owns its feedback and repeated automatic triggers share a backed-off attempt', async () => {
+  let now = 0;
+  let attempts = 0;
+  let failAuth = true;
+  let failList = false;
+  let queue: { fn: () => void; delay: number } | null = null;
+  const api = await network({
+    Date: { now: () => now },
+    setTimeout(fn: () => void, delay: number) { queue = { fn, delay }; return 1; },
+    clearTimeout() { queue = null; },
+  });
+  const state: any = { token: 'owner', authSession: { id: 'cached' }, error: 'Draft storage error', sessionsError: 'List feedback' };
+  const handled: unknown[] = [];
+  const listConfirmations: boolean[] = [];
+  const recovery = api.createAuthRecovery({
+    state, getGeneration: () => 1, isAuthRequestCurrent: () => true, render() {},
+    apiFetch: async (path: string) => {
+      if (path !== '/api/auth/me') return { items: [] };
+      attempts++;
+      if (failAuth) throw Object.assign(new Error('Network unavailable'), { status: 503 });
+      return { session: { id: 'new-session' } };
+    },
+    refreshSessionsList: async ({ confirmation, scope }: { confirmation: Promise<boolean>; scope: string }) => {
+      assert.equal(scope, 'favorites');
+      listConfirmations.push(await confirmation);
+      if (failList) throw Object.assign(new Error('List unavailable'), { status: 503 });
+    },
+    currentSessionScope: () => 'favorites',
+    isCachedAuthPrincipalPending: () => true,
+    replayActiveTurnAfterPrincipalConfirmation() {},
+    resolvePendingWorkDetailsPolicy() {},
+    refreshProjectsList: async () => [],
+    applyGlobalSettingsPayload() {},
+    initializeDefaultThreadSettingsFromCodex() {},
+    restoreWorkspaceStateFromCache() {},
+    applyDefaultSettings() {},
+    drainSubmissionOutbox() {},
+    handleApiError: (error: unknown) => handled.push(error),
+  });
+  assert.equal(await recovery.restore(), false);
+  assert.equal(recovery.restoreFeedback().failed, true);
+  assert.equal(state.sessionsError, 'List feedback');
+  assert.equal(state.error, 'Draft storage error');
+  assert.equal(state.authSession.id, 'cached');
+  const retry = recovery.restore({ automatic: true });
+  assert.equal(recovery.restore({ automatic: true }), retry);
+  assert.equal(queue!.delay, 1000);
+  assert.equal(attempts, 1);
+  now = 1000;
+  queue!.fn();
+  assert.equal(await retry, false);
+  assert.equal(attempts, 2);
+  const deferred = recovery.restore({ automatic: true });
+  assert.equal(queue!.delay, 2000);
+  failAuth = false;
+  failList = true;
+  const manual = recovery.restore();
+  assert.equal(recovery.restore({ automatic: true }), manual);
+  assert.equal(await deferred, false);
+  assert.equal(await manual, true);
+  assert.equal(attempts, 3);
+  assert.deepEqual(listConfirmations, [false, false, true]);
+  assert.equal(recovery.needsRecovery(), false);
+  assert.equal(recovery.restoreFeedback().failed, false);
+  assert.equal(handled.length, 0);
+  assert.equal(state.error, 'Draft storage error');
+  assert.equal(state.sessionsError, 'List feedback');
 });
 
 test('activity watchdog calibrates once after ten minutes of unchanged progress without treating a wait as failure', async () => {

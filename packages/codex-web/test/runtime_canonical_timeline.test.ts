@@ -75,3 +75,72 @@ test('durable write failure after provider acceptance reports uncertainty, never
     assert.equal(runtime.getTurnEvents('t').some(entry => entry.event.type === 'turn.observation_interrupted'), true);
   } finally { CanonicalTimelineStore.prototype.upsert = original; await runtime.stop(); }
 });
+
+test('the first steered user message in an automatic goal turn keeps its client identity', async () => {
+  const rawClientId = 'goal-steer-submission';
+  const clientMessageId = createHash('sha256').update(rawClientId).digest('hex').slice(0, 24);
+  let thread: any = { threadId: 'goal-session', cwd: '/tmp', turns: [
+    { id: 'goal-turn', status: 'inProgress', items: [
+      { id: 'progress', type: 'agentMessage', role: 'assistant', text: 'Working on the goal', phase: 'commentary' },
+    ] },
+  ] };
+  const runtime = new CodexWebRuntime({ codexBin: 'codex', defaultCwd: '/tmp', client: {
+    readThread: async () => thread, steerTurn: async () => ({ turnId: 'goal-turn' }),
+  } as any });
+  try {
+    await runtime.readSession('goal-session');
+    await runtime.steerTurnForThread('goal-session', 'goal-turn', { text: 'Use subagents', clientMessageId }, rawClientId);
+    const live = runtime.getTurnEvents('goal-turn').map(entry => entry.event).find(event => event.type === 'user.message')!;
+    thread = { ...thread, turns: [{ ...thread.turns[0], items: [...thread.turns[0].items,
+      { id: 'steer-native', type: 'userMessage', role: 'user', text: 'Use subagents', raw: { clientId: rawClientId } },
+    ] }] };
+    const history = await runtime.readSessionTimeline('goal-session');
+    const users = history!.timeline.filter(item => item.role === 'user');
+    assert.equal(users.length, 1);
+    assert.equal(users[0].id, live.timeline?.id);
+    assert.ok(users[0].timeline?.aliases.includes(clientMessageId));
+    const secondRawId = 'another-goal-steer';
+    const secondClientId = createHash('sha256').update(secondRawId).digest('hex').slice(0, 24);
+    await runtime.steerTurnForThread('goal-session', 'goal-turn', { text: 'Use subagents', clientMessageId: secondClientId }, secondRawId);
+    thread = { ...thread, turns: [{ ...thread.turns[0], items: [...thread.turns[0].items,
+      { id: 'second-steer', type: 'userMessage', role: 'user', text: 'Use subagents', raw: { clientId: secondRawId } },
+    ] }] };
+    for (let read = 0; read < 2; read++) {
+      const repeated = await runtime.readSessionTimeline('goal-session');
+      assert.equal(repeated!.timeline.filter(item => item.role === 'user').length, 2,
+        'identical text from independent submissions must survive reconciliation');
+    }
+  } finally { await runtime.stop(); }
+});
+
+for (const text of ['/help', '/goal', '/goal build the app']) {
+  test(`${text} persists the submission identity with the command echo`, async () => {
+    let entries: any[] = [];
+    const thread = { threadId: 'commands', cwd: '/tmp', turns: [] };
+    const goal = { objective: 'build the app', status: 'active' };
+    const runtime = new CodexWebRuntime({ codexBin: 'codex', defaultCwd: '/tmp',
+      timelineStore: {
+        list: async () => entries, append: async (_id, entry) => { entries.push(entry); },
+        replace: async (_id, next) => { entries = next; }, delete: async () => {},
+      },
+      client: {
+        readThread: async () => thread, resumeThread: async () => thread, writeConfigValue: async () => {},
+        getThreadGoal: async () => goal,
+        startThreadGoal: async (args: any) => {
+          await args.onGoalUpdated(goal);
+          await args.onTurnStarted({ threadId: 'commands', turnId: 'goal' });
+          return { goal, turn: { threadId: 'commands', turnId: 'goal', status: 'completed', outputText: '' } };
+        },
+      } as any,
+    });
+    try {
+      await runtime.startTurn('commands', { text, clientMessageId: 'command-submission' });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(entries.find(entry => entry.role === 'user')?.clientMessageId, 'command-submission');
+      const history = await runtime.readSessionTimeline('commands');
+      const users = history!.timeline.filter(item => item.role === 'user');
+      assert.equal(users.length, 1);
+      assert.ok(users[0].timeline?.aliases.includes('command-submission'));
+    } finally { await runtime.stop(); }
+  });
+}

@@ -17,7 +17,6 @@
   <script data-cfasync="false" src="/theme-init.js?v=__CODEX_WEB_BUILD_ID__"></script>
   <link rel="stylesheet" href="/styles.css?v=__CODEX_WEB_BUILD_ID__">
   <link rel="stylesheet" href="/approval-ui.css?v=__CODEX_WEB_BUILD_ID__">
-  <link rel="stylesheet" href="/settings-ui.css?v=__CODEX_WEB_BUILD_ID__">
 </head>
 <body>
   <div id="app">
@@ -33,6 +32,7 @@
     </div>
   </div>
   <div id="global-tooltip" class="global-tooltip" role="tooltip" aria-hidden="true"></div>
+  <!-- Classic startup dependencies -->
   <script data-cfasync="false" src="/pwa-pull-refresh.js?v=__CODEX_WEB_BUILD_ID__"></script>
   <script data-cfasync="false" src="/ui-copy.js?v=__CODEX_WEB_BUILD_ID__"></script>
   <script data-cfasync="false" src="/ui-kit.js?v=__CODEX_WEB_BUILD_ID__"></script>
@@ -40,10 +40,9 @@
   <script data-cfasync="false" src="/attachment-utils.js?v=__CODEX_WEB_BUILD_ID__"></script>
   <script data-cfasync="false" src="/markdown-renderer.js?v=__CODEX_WEB_BUILD_ID__"></script>
   <script data-cfasync="false" src="/ui-localization.js?v=__CODEX_WEB_BUILD_ID__"></script>
-  <script data-cfasync="false" src="/admin-data.js?v=__CODEX_WEB_BUILD_ID__"></script>
-  <script data-cfasync="false" src="/admin-editor.js?v=__CODEX_WEB_BUILD_ID__"></script>
   <script data-cfasync="false" src="/request-context.js?v=__CODEX_WEB_BUILD_ID__"></script>
   <script data-cfasync="false" src="/session-reading.js?v=__CODEX_WEB_BUILD_ID__"></script>
+  <script data-cfasync="false" src="/session-history-window.js?v=__CODEX_WEB_BUILD_ID__"></script>
   <script data-cfasync="false" src="/timeline-reconciliation.js?v=__CODEX_WEB_BUILD_ID__"></script>
   <script data-cfasync="false" src="/timeline-model.js?v=__CODEX_WEB_BUILD_ID__"></script>
   <script data-cfasync="false" src="/lazy-feature.js?v=__CODEX_WEB_BUILD_ID__"></script>
@@ -51,12 +50,12 @@
   <script data-cfasync="false" src="/network-recovery.js?v=__CODEX_WEB_BUILD_ID__"></script>
   <script data-cfasync="false" src="/submission-identity.js?v=__CODEX_WEB_BUILD_ID__"></script>
   <script data-cfasync="false" src="/submission-delivery.js?v=__CODEX_WEB_BUILD_ID__"></script>
-  <script data-cfasync="false" src="/session-rename.js?v=__CODEX_WEB_BUILD_ID__"></script>
   <script data-cfasync="false" src="/session-attention.js?v=__CODEX_WEB_BUILD_ID__"></script>
   <script data-cfasync="false" src="/draft-store.js?v=__CODEX_WEB_BUILD_ID__"></script>
   <script data-cfasync="false" src="/session-pagination.js?v=__CODEX_WEB_BUILD_ID__"></script>
   <script data-cfasync="false" src="/approval-ui.js?v=__CODEX_WEB_BUILD_ID__"></script>
   <script data-cfasync="false" src="/settings-ui.js?v=__CODEX_WEB_BUILD_ID__"></script>
+  <!-- End classic startup dependencies -->
   <script data-cfasync="false" type="module" src="/app.js?v=__CODEX_WEB_BUILD_ID__"></script>
 </body>
 </html>

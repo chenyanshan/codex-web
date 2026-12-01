@@ -148,50 +148,6 @@
     return nextLayout;
   }
 
-  function renderAppearanceSettings({ state, themes = [] } = {}) {
-    return `
-        <section class="settings-section">
-          <div class="settings-section-title">Appearance</div>
-          <div class="settings-field">
-            <div class="settings-field-label">Language</div>
-            <div class="toggle language-toggle" role="group" aria-label="Language">
-              <button type="button" data-app-language="en" aria-pressed="${String(state.language === 'en')}">English</button>
-              <button type="button" data-app-language="zh-CN" aria-pressed="${String(state.language === 'zh-CN')}">中文</button>
-            </div>
-          </div>
-          <div class="settings-field">
-            <div class="settings-field-label">Theme</div>
-            <div class="theme-picker" role="group" aria-label="Theme">
-              ${themes.map((theme) => `
-                <button class="theme-option" type="button" data-app-theme="${escapeHtml(theme.id)}" aria-pressed="${String(state.theme === theme.id)}">
-                  <span class="theme-swatch" aria-hidden="true">
-                    <span class="theme-swatch-surface"></span>
-                    <span class="theme-swatch-accent"></span>
-                  </span>
-                  <span class="theme-option-name">${escapeHtml(theme.label)}</span>
-                </button>
-              `).join('')}
-            </div>
-          </div>
-          <div class="settings-field">
-            <div class="settings-field-label">Session layout</div>
-            <div class="toggle session-layout-toggle" role="group" aria-label="Session layout">
-              <button type="button" data-session-layout-mode="current" aria-pressed="${String(state.sessionLayout === 'current')}">Current</button>
-              <button type="button" data-session-layout-mode="console" aria-pressed="${String(state.sessionLayout === 'console')}">Console</button>
-            </div>
-          </div>
-          <div class="settings-field">
-            <div class="settings-field-label">Message Size</div>
-            <div class="toggle message-size-toggle" role="group" aria-label="Message Size">
-              <button type="button" data-message-font-size="small" aria-pressed="${String(state.messageFontSize === 'small')}">Small</button>
-              <button type="button" data-message-font-size="medium" aria-pressed="${String(state.messageFontSize === 'medium')}">Medium</button>
-              <button type="button" data-message-font-size="large" aria-pressed="${String(state.messageFontSize === 'large')}">Large</button>
-            </div>
-          </div>
-        </section>
-    `;
-  }
-
   function renderConsoleSessionIntro({ ariaLabel, siteTitle, sessionLabel, modelLabel, modelStatus, directoryLabel, location } = {}) {
     return `
     <section class="console-session-intro" aria-label="${escapeHtml(ariaLabel)}">
@@ -221,7 +177,94 @@
 
   function createComposerRenderer(context) {
     const state = () => context.getState();
+    const t = (...args) => context.translate(...args);
+    const label = value => escapeHtml(t(value));
     const disabled = (value) => value ? ' disabled' : '';
+
+    function attachmentStatusLabel(attachment) {
+      const status = String(attachment?.status || 'ready');
+      if (status === 'uploading') {
+        return 'Uploading';
+      }
+      if (status === 'failed') {
+        return 'Failed';
+      }
+      const storage = String(attachment?.uploaded?.storage || '').trim();
+      return storage === 'state' ? 'Saved' : 'Ready';
+    }
+
+    function renderAttachmentTray() {
+      const attachments = Array.isArray(state().composerAttachments) ? state().composerAttachments : [];
+      if (!attachments.length) {
+        return '';
+      }
+      return `
+              <div class="attachment-tray" aria-label="${label('Attachments')}" data-i18n-skip>
+                ${attachments.map(renderAttachmentChip).join('')}
+              </div>
+      `;
+    }
+
+    function renderAttachmentChip(attachment) {
+      const status = String(attachment?.status || 'ready');
+      const fileName = String(attachment?.fileName || attachment?.uploaded?.fileName || 'upload');
+      const sizeLabel = context.formatAttachmentSize(attachment?.sizeBytes || attachment?.uploaded?.sizeBytes || 0);
+      const statusLabel = attachmentStatusLabel(attachment);
+      const statusClass = status === 'failed' ? ' is-failed' : status === 'uploading' ? ' is-uploading' : '';
+      const localPath = String(attachment?.uploaded?.localPath || '').trim();
+      return `
+                <div class="attachment-chip${statusClass}" data-attachment-id="${escapeHtml(attachment.id || '')}">
+                  <button class="attachment-main attachment-open" type="button"${localPath && status === 'ready' ? ` data-session-file-path="${escapeHtml(localPath)}"` : ' disabled'}>
+                    <span class="attachment-name" data-i18n-skip>${escapeHtml(fileName)}</span>
+                    <span class="attachment-meta">${escapeHtml(sizeLabel)}</span>
+                  </button>
+                  <span class="attachment-status"${attachment.error ? ` title="${escapeHtml(attachment.error)}"` : ''}>${escapeHtml(t(statusLabel))}${status === 'uploading' ? ` ${attachment.progress || 0}%` : ''}</span>
+                  ${status === 'failed' ? `<button class="ghost attachment-retry" type="button" data-attachment-retry-id="${escapeHtml(attachment.id)}">${label('Retry')}</button>` : ''}
+                  <button class="ghost attachment-remove" type="button" data-attachment-remove-id="${escapeHtml(attachment.id || '')}" aria-label="${escapeHtml(t('Remove {fileName}', { fileName }))}">${icon('x', { className: 'button-icon' })}</button>
+                </div>
+      `;
+    }
+
+    function renderQueuedMessages() {
+      const queued = context.pendingQueuedMessagesForCurrentSession();
+      if (!queued.length) {
+        return '';
+      }
+      return `
+            <div class="queued-messages" aria-label="${label('Queued messages')}" data-i18n-skip>
+              ${queued.map((message) => `
+                <div class="queued-message-row">
+                  <button type="button" class="ghost queued-message-expand" data-queued-expand="${escapeHtml(message.id)}" aria-expanded="${state().expandedQueuedMessageId === message.id}" aria-label="${label('View queued message')}"><span class="queued-message-text" data-i18n-skip>${escapeHtml(message.text.slice(0, 180))}</span></button>
+                  <button class="ghost queued-message-delete" type="button" data-queued-message-id="${escapeHtml(message.id)}" aria-label="${label('Delete queued message')}">${label('Delete')}</button>
+                  ${state().expandedQueuedMessageId === message.id ? `<div class="queued-message-content"><textarea id="queued-message-content" rows="6" readonly aria-label="${label('Queued message text')}" data-i18n-skip>${escapeHtml(message.text)}</textarea><button type="button" class="ghost" data-queued-copy="${escapeHtml(message.id)}">${label('Copy')}</button></div>` : ''}
+                </div>
+              `).join('')}
+            </div>
+      `;
+    }
+
+    function bindQueuedMessages() {
+      for (const button of context.document.querySelectorAll('[data-queued-message-id]')) {
+        context.listenRendered(button, 'click', () => {
+          context.removeQueuedMessage(context.currentQueuedSessionId(), button.getAttribute('data-queued-message-id') || '');
+        });
+      }
+      for (const button of context.document.querySelectorAll('[data-queued-expand]')) {
+        context.listenRendered(button, 'click', () => {
+          const id = button.getAttribute('data-queued-expand');
+          state().expandedQueuedMessageId = state().expandedQueuedMessageId === id ? '' : id;
+          context.renderChatWithTimelineRestored(() => {});
+        });
+      }
+      for (const button of context.document.querySelectorAll('[data-queued-copy]')) {
+        context.listenRendered(button, 'click', async () => {
+          const message = context.queuedMessagesForCurrentSession().find(item => item.id === button.getAttribute('data-queued-copy'));
+          if (!message) return;
+          const copied = await context.copyTextToClipboard(message.text, '#queued-message-content');
+          if (button.isConnected) button.textContent = t(copied ? 'Copied' : 'Select text to copy');
+        });
+      }
+    }
 
     function renderSettingsButton() {
       return `<button class="ghost icon-button compact-refresh new-session-settings-button" type="button" id="new-session-settings-button" aria-label="Model and thinking effort" title="Model and thinking effort" aria-expanded="${String(state().newSessionSettingsOpen)}">${icon('settings', { className: 'button-icon' })}<span class="visually-hidden">Model and thinking effort</span></button>`;
@@ -329,6 +372,9 @@
     }
 
     return Object.freeze({
+      renderAttachmentTray,
+      bindQueuedMessages,
+      renderQueuedMessages,
       bindSettings,
       handleSettingsOutsideClick,
       preservePromptFocus,
@@ -349,7 +395,6 @@
     icon,
     readStoredBoolean,
     readSessionLayout,
-    renderAppearanceSettings,
     renderConsoleComposerStatus,
     renderConsoleSessionIntro,
     renderJumpLatest,

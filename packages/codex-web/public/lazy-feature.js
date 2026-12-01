@@ -1,16 +1,25 @@
-// Optional views load on first use. They remain in the complete PWA cache.
+// Optional views load versioned resources on first use.
 (function installLazyFeature() {
-  function createFeature({ globalName, path, context, getOwner, onError, asyncMethods = [], fallbacks = {}, manualRetry = false }) {
-    let renderer, pending, failure, generation = 0, attempt = 0;
-    const current = () => renderer ||= globalThis[globalName]?.createRenderer(context);
-    async function ensure() {
-      if (current()) return renderer;
-      pending ||= globalThis.CodexWebNetworkRecovery.bounded(
-        () => import(path + (++attempt === 1 ? '' : `&attempt=${attempt}`)), { timeoutMs: 12000 },
-      ).catch(error => { pending = null; throw error; });
-      await pending;
-      if (!current()) throw new Error('Could not load this view. Try again.');
+  function createFeature({ globalName, path, dependencies = [], stylesheet, context, getOwner, onError, asyncMethods = [], fallbacks = {}, manualRetry = false }) {
+    let renderer, styles, failure, generation = 0;
+    const modules = [...dependencies, { globalName, path }].map(module => ({ ...module, pending: null, attempt: 0 }));
+    const isInstalled = module => Boolean(globalThis[module.globalName]);
+    const current = () => {
+      if (!renderer && modules.every(isInstalled)) renderer = globalThis[globalName].createRenderer(context);
       return renderer;
+    };
+    function loadModule(module) {
+      if (isInstalled(module)) return null;
+      return module.pending ||= globalThis.CodexWebNetworkRecovery.bounded(async () => {
+        const query = ++module.attempt === 1 ? '' : `&attempt=${module.attempt}`;
+        await import(module.path + query);
+        if (!isInstalled(module)) throw new Error('Could not load this view. Try again.');
+      }, { timeoutMs: 12000 }).finally(() => { module.pending = null; });
+    }
+    async function ensure() {
+      const readyStyles = stylesheet ? styles ||= globalThis.CodexWebLazyFeature.loadStylesheet(stylesheet).catch(error => { styles = null; throw error; }) : null;
+      await Promise.all([readyStyles, ...modules.map(loadModule)]);
+      return current();
     }
     return new Proxy({ ensure }, {
       get(target, name) {

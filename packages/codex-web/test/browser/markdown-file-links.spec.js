@@ -161,13 +161,13 @@ test('HTML preview embeds local images through authenticated file APIs and keeps
 
 test('HTML image embedding bounds resources, ignores remote URLs, and cancels stale loads', async ({ page }) => {
   await page.goto('/');
-  const result = await page.evaluate(async () => {
+  const result = await page.evaluate(async pngBytes => {
     await import('/session-file-viewer.js');
     const { embedSessionFileImages } = globalThis.CodexWebFileViewer.createRenderer({});
     const requested = [];
     const html = await embedSessionFileImages('<img src="https://example.com/private"><img src="//example.com/x"><img src="data:image/png;base64,eA=="><img src="large.png"><img src="bad.svg"><img src="%E0%A4%A"><img src="space%20name.png">', '/project/docs/index.html', async path => {
       requested.push(path);
-      return path.endsWith('large.png') ? new Blob([new Uint8Array(2 * 1024 * 1024 + 1)], { type: 'image/png' }) : new Blob(['x'], { type: path.endsWith('.svg') ? 'image/svg+xml' : 'image/png' });
+      return path.endsWith('large.png') ? new Blob([new Uint8Array(2 * 1024 * 1024 + 1)], { type: 'image/png' }) : new Blob([new Uint8Array(pngBytes)], { type: path.endsWith('.svg') ? 'image/svg+xml' : 'image/png' });
     });
     const controller = new AbortController();
     let aborted = false;
@@ -180,11 +180,12 @@ test('HTML image embedding bounds resources, ignores remote URLs, and cancels st
     let reads = 0;
     await embedSessionFileImages(Array.from({length: 100}, (_, i) => `<img src="${i}.png">`).join(''), '/index.html', async () => { reads++; return null; });
     return { requested, html, aborted, reads };
-  });
+  }, [...png]);
   expect(result.requested).toEqual(['/project/docs/large.png', '/project/docs/bad.svg', '/project/docs/space name.png']);
   expect(result.html).toContain('src="large.png"');
   expect(result.html).toContain('src="bad.svg"');
   expect(result.html).toContain('src="data:image/png;base64,eA=="');
+  expect(result.html).toContain(`src="data:image/png;base64,${png.toString('base64')}"`);
   expect(result.aborted).toBe(true);
   expect(result.reads).toBe(64);
 });
@@ -208,7 +209,7 @@ test('HTML stays readable while an image request stalls and closing cancels it',
 
 test('image batch timeout returns successful images even when another read never settles', async ({ page }) => {
   await page.goto('/');
-  const result = await page.evaluate(async () => {
+  const result = await page.evaluate(async pngBytes => {
     await import('/session-file-viewer.js');
     const { embedSessionFileImages } = globalThis.CodexWebFileViewer.createRenderer({});
     const signals = [];
@@ -216,13 +217,118 @@ test('image batch timeout returns successful images even when another read never
     const html = await embedSessionFileImages('<img src="good.png"><img src="stuck.png">', '/index.html', async (path, limit, signal) => {
       signals.push(signal);
       if (path.endsWith('stuck.png')) return new Promise(() => {});
-      return new Blob(['x'], { type: 'image/png' });
+      return new Blob([new Uint8Array(pngBytes)], { type: 'image/png' });
     }, undefined, { timeoutMs: 250, requestTimeoutMs: 100 });
     return { html, elapsed: performance.now() - started, aborted: signals.some(signal => signal.aborted) };
-  });
-  expect(result.html).toContain('data:image/png;base64,eA==');
+  }, [...png]);
+  expect(result.html).toContain(`data:image/png;base64,${png.toString('base64')}`);
   expect(result.elapsed).toBeLessThan(2000);
   expect(result.aborted).toBe(true);
+});
+
+test('embedded image byte and pixel limits count repeated placements and deduplicate reads', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async pngBytes => {
+    await import('/session-file-viewer.js');
+    const { embedSessionFileImages } = globalThis.CodexWebFileViewer.createRenderer({});
+    const bytes = new Uint8Array(pngBytes);
+    const dimensions = new DataView(bytes.buffer);
+    const repeated = '<img src="same.png">'.repeat(12);
+    const results = [];
+    for (const size of [1, 4096, 8192]) {
+      dimensions.setUint32(16, size);
+      dimensions.setUint32(20, size);
+      let reads = 0;
+      const html = await embedSessionFileImages(repeated, '/index.html', async () => {
+        reads++;
+        const payload = size === 1 ? [bytes, new Uint8Array(2 * 1024 * 1024 - bytes.length)] : [bytes];
+        return new Blob(payload, { type: 'image/png' });
+      });
+      results.push({ reads, placements: html.split('data:image/png;base64,').length - 1 });
+    }
+    return results;
+  }, [...png]);
+  expect(result).toEqual([{ reads: 1, placements: 8 }, { reads: 1, placements: 2 }, { reads: 1, placements: 0 }]);
+});
+
+test('image encoding timeout aborts FileReader and releases its callbacks', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async pngBytes => {
+    await import('/session-file-viewer.js');
+    const { embedSessionFileImages } = globalThis.CodexWebFileViewer.createRenderer({});
+    const FileReader = globalThis.FileReader;
+    let reader;
+    let aborted = false;
+    globalThis.FileReader = class {
+      constructor() { reader = this; }
+      readAsDataURL() {}
+      abort() { aborted = true; }
+    };
+    try {
+      const html = '<img src="image.png">';
+      const result = await embedSessionFileImages(html, '/index.html', async () => new Blob([new Uint8Array(pngBytes)], {
+        type: 'image/png',
+      }), undefined, { requestTimeoutMs: 150, timeoutMs: 500 });
+      return { aborted, released: reader.onload === null && reader.onerror === null, contentPreserved: result === html };
+    } finally {
+      globalThis.FileReader = FileReader;
+    }
+  }, [...png]);
+  expect(result).toEqual({ aborted: true, released: true, contentPreserved: true });
+});
+
+test('native download uses the real authenticated attachment stream and survives session navigation', async ({ page, sessionFileApi }, info) => {
+  test.skip(info.project.name !== 'mobile-portrait');
+  const cwd = path.join(sessionFileApi.root, 'project');
+  const file = path.join(cwd, 'complete.bin');
+  const data = Buffer.alloc(9 * 1024 * 1024, 0x6a);
+  data.write('tail', data.length - 4);
+  await fs.mkdir(cwd);
+  await fs.writeFile(file, data);
+  const message = { id: 'large-file', kind: 'message', role: 'assistant', text: `[Large attachment](${file})` };
+  sessionFileApi.sessions[sessionId] = { id: sessionId, cwd, timeline: [message] };
+  let release;
+  sessionFileApi.pauseNextDownload(new Promise(resolve => { release = resolve; }));
+  await page.route(`**/api/sessions/${sessionId}/timeline*`, route => route.fulfill({ json: {
+    session: sessionFileApi.sessions[sessionId], items: [message], hasMore: false, nextBefore: null,
+  } }));
+  const fileRequests = [];
+  await page.route(`**/api/sessions/${sessionId}/files/**`, route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    fileRequests.push({ method: req.method(), path: url.pathname, search: url.search, auth: req.headers().authorization,
+      range: req.headers().range, body: req.postData() });
+    // Let Chrome stream the response from the API. Route fetching would buffer
+    // the full response inside Playwright before allowing Chrome to download.
+    return route.continue({ url: sessionFileApi.baseUrl + url.pathname + url.search });
+  });
+  try {
+    await page.goto('/');
+    await page.locator(`[data-session-id="${sessionId}"]`).click();
+    await page.getByRole('link', { name: 'Large attachment' }).click();
+    await expect(page.locator('.session-file-viewer')).toContainText('This file is too large to preview.');
+    const pending = page.waitForEvent('download');
+    await page.locator('#download-full-session-file').click();
+    const download = await pending;
+    expect(download.suggestedFilename()).toBe('complete.bin');
+    await expect(page.locator('#session-file-download-status')).toHaveText('Download sent to the browser.');
+    await expect(page.locator('#cancel-session-file-download')).toBeHidden();
+    await page.locator('#close-session-file-button').click();
+    await page.locator('#back-to-list-button').click();
+    await page.locator('[data-session-id="session_browser_idle"]').click();
+    await expect(page.locator('.session-file-viewer')).toHaveCount(0);
+    await expect(page.locator('body > iframe[name="codex-web-file-download"]')).toHaveCount(1);
+    await expect(page.locator('input[name="access_token"]')).toHaveCount(0);
+    release();
+    expect(await download.failure()).toBeNull();
+    expect((await fs.readFile(await download.path())).equals(data)).toBe(true);
+    expect(fileRequests.slice(1)).toEqual([
+      { method: 'GET', path: expect.stringMatching(/\/content$/u), search: '', auth: 'Bearer markdown-link-fixture', range: 'bytes=0-0', body: null },
+      { method: 'POST', path: expect.stringMatching(/\/download$/u), search: '', auth: undefined, range: undefined, body: 'access_token=markdown-link-fixture' },
+    ]);
+  } finally {
+    release();
+  }
 });
 
 test('a stalled document exits loading with a retry action', async ({ page }) => {
@@ -242,3 +348,51 @@ test('a stalled document exits loading with a retry action', async ({ page }) =>
   await expect(page.locator('.session-file-loading')).toHaveCount(0);
   release();
 });
+
+for (const language of ['en', 'zh-CN']) {
+  test(`restricted uploads output explains access failure and ordinary output downloads (${language})`, async ({ page, sessionFileApi }, info) => {
+    await page.addInitScript(language => localStorage.setItem('codexWebLanguage', language), language);
+    const cwd = path.join(sessionFileApi.root, 'project');
+    const restricted = path.join(cwd, 'uploads', 'output.yaml');
+    const artifact = path.join(cwd, 'artifacts', 'output.yaml');
+    const data = 'diagnostic: true\n';
+    for (const file of [restricted, artifact]) {
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, data);
+    }
+    const message = { id: 'restricted-output', kind: 'message', role: 'assistant', label: 'Assistant', meta: 'history',
+      text: `[Restricted output](${restricted}) [Download output](${artifact})` };
+    sessionFileApi.sessions[sessionId] = { id: sessionId, cwd, timeline: [message] };
+    await page.route(`**/api/sessions/${sessionId}/timeline*`, route => route.fulfill({ json: {
+      session: sessionFileApi.sessions[sessionId], items: [message], hasMore: false, nextBefore: null,
+    } }));
+    const statuses = [];
+    await page.route(`**/api/sessions/${sessionId}/files/**`, async route => {
+      const url = new URL(route.request().url());
+      const response = await route.fetch({ url: sessionFileApi.baseUrl + url.pathname + url.search });
+      statuses.push(response.status());
+      await route.fulfill({ response });
+    });
+    await page.goto('/');
+    await page.locator(`[data-session-id="${sessionId}"]`).click();
+    await page.getByRole('link', { name: 'Restricted output', exact: true }).click();
+    const explanation = language === 'en'
+      ? 'File unavailable. Check the path and session access.'
+      : '无法访问文件，请检查路径和会话权限。';
+    await expect(page.getByText(explanation, { exact: true })).toBeVisible();
+    await page.locator('#retry-session-file-button').click();
+    await expect.poll(() => statuses.length).toBe(2);
+    expect(statuses).toEqual([404, 404]);
+    await expect(page.getByText(explanation, { exact: true })).toBeVisible();
+    await expect(page.getByText('文件不存在或已被清理。', { exact: true })).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath(`file-access-${language}.png`), animations: 'disabled' });
+    await page.locator('#close-session-file-button').click();
+    await page.getByRole('link', { name: 'Download output', exact: true }).click();
+    const pending = page.waitForEvent('download');
+    await page.locator('#session-file-download').click();
+    const download = await pending;
+    expect(await fs.readFile(await download.path(), 'utf8')).toBe(data);
+    expect(await fs.readFile(restricted, 'utf8')).toBe(data);
+    expect(statuses.slice(2).every(status => status === 200)).toBe(true);
+  });
+}

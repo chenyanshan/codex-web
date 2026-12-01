@@ -10,6 +10,7 @@ import { createCodexWebServer } from '../src/server.js';
 import {
   FileSessionFileStore,
   SessionFileBusyError,
+  SessionFileTooLargeError,
   type CodexWebSessionFileContent,
   type CodexWebSessionFileScope,
 } from '../src/session_file_store.js';
@@ -294,13 +295,20 @@ test('single-user session files safely render project files, uploads, attachment
   await fs.writeFile(legacyReport, '# Legacy\n');
   await fs.writeFile(otherReport, '# Other project\n');
 
+  const rootUpload = path.join(projectDir, 'uploads', 'output.yaml');
+  await fs.writeFile(rootUpload, 'diagnostic: true\n');
+  await fs.mkdir(path.join(projectDir, 'artifacts'));
+  await fs.copyFile(rootUpload, path.join(projectDir, 'artifacts', 'output.yaml'));
+
   const largeFile = path.join(projectDir, 'large.pdf');
   await fs.writeFile(largeFile, '');
   await fs.truncate(largeFile, 64 * 1024 * 1024 + 1);
 
   const server = createCodexWebServer({
     auth: singleUserAuth(),
-    runtime: runtimeForProjects({ thread_1: projectDir, thread_2: projectDir }) as any,
+    runtime: runtimeForProjects({ thread_1: projectDir, thread_2: projectDir }, { thread_1: [{
+      id: 'output-link', role: 'assistant', text: `[Output](${rootUpload})`,
+    }] }) as any,
     config: createConfig(stateDir, projectDir),
   });
   await server.start();
@@ -344,6 +352,7 @@ test('single-user session files safely render project files, uploads, attachment
       ['document.pdf', 'pdf', 'application/pdf'],
       ['pixel.png', 'image', 'image/png'],
       ['archive.bin', 'file', 'application/octet-stream'],
+      ['artifacts/output.yaml', 'file', 'application/octet-stream'],
     ];
     for (const [filePath, kind, mimeType] of typeCases) {
       const response = await resolveFile(server.baseUrl, 'thread_1', filePath!);
@@ -359,6 +368,7 @@ test('single-user session files safely render project files, uploads, attachment
         raw.headers.get('content-disposition') ?? '',
         kind === 'file' ? /^attachment;/u : /^inline;/u,
       );
+      if (filePath === 'artifacts/output.yaml') assert.equal(await raw.text(), 'diagnostic: true\n');
       if (kind === 'html') {
         assert.match(raw.headers.get('content-security-policy') ?? '', /\bsandbox\b/u);
       }
@@ -379,6 +389,8 @@ test('single-user session files safely render project files, uploads, attachment
     assert.equal((await legacyResponse.json() as any).file.source, 'legacy_report');
 
     for (const deniedPath of [
+      rootUpload,
+      'uploads/output.yaml',
       path.join(outsideDir, 'secret.md'),
       '../outside/secret.md',
       path.join(projectDir, 'linked-secret.md'),
@@ -399,14 +411,11 @@ test('single-user session files safely render project files, uploads, attachment
     assert.equal(largeResolved.status, 200);
     const large = (await largeResolved.json() as any).file;
     const largeContent = await fetch(`${server.baseUrl}${large.contentUrl}`, {
-      headers: { Authorization: 'Bearer local-token' },
+      headers: { Authorization: 'Bearer local-token', Range: 'bytes=67108864-' },
     });
-    assert.equal(largeContent.status, 413);
-    assert.deepEqual(await largeContent.json(), {
-      error: 'file_too_large',
-      message: 'Session file exceeds the maximum readable size.',
-      maxBytes: 64 * 1024 * 1024,
-    });
+    assert.equal(largeContent.status, 206);
+    assert.equal(largeContent.headers.get('content-range'), 'bytes 67108864-67108864/67108865');
+    assert.deepEqual(Buffer.from(await largeContent.arrayBuffer()), Buffer.from([0]));
   } finally {
     await server.stop();
   }
@@ -586,6 +595,8 @@ test('multi-user session files enforce session ownership, project read access, a
     updatedAt: '2026-07-17T00:00:00.000Z',
   });
 
+  const rootUpload = path.join(allowedProject, 'uploads', 'output.yaml');
+  const artifact = path.join(allowedProject, 'artifacts', 'output.yaml');
   const aliceUpload = path.join(allowedProject, 'uploads', 'user_alice', 'att_aaa-alice.md');
   const bobUpload = path.join(allowedProject, 'uploads', 'user_bob', 'att_bbb-bob.md');
   const aliceAttachment = path.join(
@@ -597,7 +608,7 @@ test('multi-user session files enforce session ownership, project read access, a
   );
   const matchingLegacyReport = path.join(stateDir, 'reports', 'project_allowed', 'legacy.md');
   const deniedLegacyReport = path.join(stateDir, 'reports', 'project_denied', 'legacy.md');
-  for (const filePath of [aliceUpload, bobUpload, aliceAttachment, matchingLegacyReport, deniedLegacyReport]) {
+  for (const filePath of [rootUpload, artifact, aliceUpload, bobUpload, aliceAttachment, matchingLegacyReport, deniedLegacyReport]) {
     await fs.mkdir(path.dirname(filePath), { recursive: true });
     await fs.writeFile(filePath, filePath.endsWith('.pdf') ? Buffer.from('%PDF-1.7\n') : '# File\n');
   }
@@ -628,7 +639,7 @@ test('multi-user session files enforce session ownership, project read access, a
   const linkedPath = path.join(deniedProject, 'secret.md');
   const linkedTimeline = [{
     id: 'assistant_output', kind: 'message', role: 'assistant', label: 'Assistant', meta: 'history',
-    text: `[Output](${linkedPath}) [Other upload](${bobUpload}) [Other report](${deniedLegacyReport})`,
+    text: `[Root output](${rootUpload}) [Output](${linkedPath}) [Other upload](${bobUpload}) [Other report](${deniedLegacyReport})`,
   }];
   const server = createCodexWebServer({
     auth: multiUserAuth(principals),
@@ -647,6 +658,27 @@ test('multi-user session files enforce session ownership, project read access, a
     const allowedFile = (await allowed.json() as any).file;
     assert.equal(allowedFile.path, undefined);
     assert.equal(allowedFile.kind, 'markdown');
+    const nativePath = allowedFile.contentUrl.replace(/\/content$/u, '/download');
+    for (const [token, status] of [['alice', 200], ['bob', 404], ['admin', 404], ['invalid', 401]] as const) {
+      const downloaded = await fetch(`${server.baseUrl}${nativePath}`, {
+        method: 'POST', body: new URLSearchParams({ access_token: token }),
+      });
+      assert.equal(downloaded.status, status, `native download retains access rules for ${token}`);
+      if (status === 200) assert.equal(await downloaded.text(), '# Allowed project\n');
+      else await downloaded.arrayBuffer();
+    }
+
+    for (const input of [rootUpload, 'uploads/output.yaml']) {
+      const denied = await resolveFile(server.baseUrl, 'app_alice', input, 'alice');
+      assert.equal(denied.status, 404);
+      assert.equal((await denied.json() as any).error, 'file_not_found');
+    }
+    const output = await resolveFile(server.baseUrl, 'app_alice', artifact, 'alice');
+    assert.equal(output.status, 200);
+    const outputContentUrl = (await output.json() as any).file.contentUrl;
+    const outputDownload = await fetch(`${server.baseUrl}${outputContentUrl}`, { headers: { Authorization: 'Bearer alice' } });
+    assert.equal(outputDownload.status, 200);
+    assert.equal(await outputDownload.text(), '# File\n');
 
     const ownUpload = await resolveFile(server.baseUrl, 'app_alice', aliceUpload, 'alice');
     assert.equal(ownUpload.status, 200);
@@ -671,6 +703,13 @@ test('multi-user session files enforce session ownership, project read access, a
     });
     assert.equal(observedContent.status, 200);
     assert.equal(await observedContent.text(), '# Allowed project\n');
+    for (const [token, status] of [['admin', 200], ['alice', 403]] as const) {
+      const downloaded = await fetch(`${server.baseUrl}${observedFile.contentUrl.replace(/\/content$/u, '/download')}`, {
+        method: 'POST', body: new URLSearchParams({ access_token: token }),
+      });
+      assert.equal(downloaded.status, status, 'the native observer route still requires an administrator');
+      await downloaded.arrayBuffer();
+    }
 
     const observedUpload = await fetch(`${server.baseUrl}/api/admin/sessions/app_alice/files/resolve`, {
       method: 'POST',
@@ -695,7 +734,7 @@ test('multi-user session files enforce session ownership, project read access, a
     assert.equal((await fetch(`${server.baseUrl}${outputFile.contentUrl}`, {
       headers: { Authorization: 'Bearer alice' },
     })).status, 403);
-    for (const managedPath of [bobUpload, deniedLegacyReport]) {
+    for (const managedPath of [rootUpload, 'uploads/output.yaml', bobUpload, deniedLegacyReport]) {
       const denied = await fetch(`${server.baseUrl}/api/admin/sessions/app_alice/files/resolve`, {
         method: 'POST',
         headers: { Authorization: 'Bearer admin', 'Content-Type': 'application/json' },
@@ -769,4 +808,151 @@ test('streamed file handles close when response headers fail before piping', asy
   const response = await fetch(`${server.baseUrl}${file.contentUrl}`, { headers: { Authorization: 'Bearer local-token' } });
   assert.equal(response.status, 500); await response.arrayBuffer();
   await Promise.race([closed, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('file handle did not close')), 1000).unref())]);
+});
+
+test('72 MiB APK downloads stream completely with authentication and byte ranges', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-web-large-apk-'));
+  const name = 'LiftLedger-0.1.0-android-universal-20261023.apk';
+  const filename = path.join(root, name);
+  const size = 72 * 1024 * 1024;
+  const block = Buffer.alloc(64 * 1024, 0xa5);
+  const expected = crypto.createHash('sha256');
+  const handle = await fs.open(filename, 'w');
+  try {
+    for (let offset = 0; offset < size; offset += block.length) {
+      block.writeUInt32LE(offset, 0);
+      await handle.writeFile(block);
+      expected.update(block);
+    }
+  } finally { await handle.close(); }
+  const server = createCodexWebServer({ auth: singleUserAuth(),
+    runtime: runtimeForProjects({ thread: root, other: root }) as any, config: createConfig(root, root) });
+  t.after(async () => { await server.stop(); await fs.rm(root, { recursive: true, force: true }); });
+  await server.start();
+  const { file } = await (await resolveFile(server.baseUrl, 'thread', filename)).json();
+  assert.equal(file.sizeBytes, size);
+  const headers = { Authorization: 'Bearer local-token' };
+  // Both the header-authenticated API and native browser form stream all bytes.
+  const response = await fetch(`${server.baseUrl}${file.contentUrl}`, { headers });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-length'), String(size));
+  assert.match(response.headers.get('content-disposition')!, /attachment;.*LiftLedger/u);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const actual = crypto.createHash('sha256');
+  let received = 0;
+  for await (const chunk of response.body!) {
+    actual.update(chunk);
+    received += chunk.byteLength;
+  }
+  assert.equal(received, size);
+  const expectedDigest = expected.digest('hex');
+  assert.equal(actual.digest('hex'), expectedDigest);
+  const native = await fetch(`${server.baseUrl}${file.contentUrl.replace(/\/content$/u, '/download')}?preview=1`, {
+    method: 'POST', body: new URLSearchParams({ access_token: 'local-token' }), headers: { Range: 'bytes=0-15' },
+  });
+  assert.equal(native.status, 200);
+  assert.match(native.headers.get('content-disposition')!, /^attachment;/u);
+  const nativeHash = crypto.createHash('sha256');
+  let nativeBytes = 0;
+  for await (const chunk of native.body!) { nativeHash.update(chunk); nativeBytes += chunk.byteLength; }
+  assert.equal(nativeBytes, size);
+  assert.equal(nativeHash.digest('hex'), expectedDigest);
+  const range = await fetch(`${server.baseUrl}${file.downloadUrl}`, { headers: { ...headers, Range: 'bytes=-16' } });
+  assert.equal(range.status, 206);
+  assert.equal(range.headers.get('content-range'), `bytes ${size - 16}-${size - 1}/${size}`);
+  assert.deepEqual(Buffer.from(await range.arrayBuffer()), block.subarray(block.length - 16));
+  const invalid = await fetch(`${server.baseUrl}${file.downloadUrl}`, { headers: { ...headers, Range: `bytes=${size}-` } });
+  assert.equal(invalid.status, 416);
+  assert.equal(invalid.headers.get('content-range'), `bytes */${size}`);
+  await invalid.arrayBuffer();
+  assert.equal((await fetch(`${server.baseUrl}${file.downloadUrl}`)).status, 401);
+  assert.equal((await fetch(`${server.baseUrl}${file.contentUrl.replace('/thread/', '/other/')}`, { headers })).status, 404);
+});
+
+test('large streams retain read limits, backpressure, cancellation cleanup and bounded text previews', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-web-large-stream-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const size = 72 * 1024 * 1024;
+  await fs.writeFile(path.join(root, 'large.md'), '# Large document\n');
+  await fs.truncate(path.join(root, 'large.md'), size);
+  const scope: CodexWebSessionFileScope = { principalId: 'local-admin', sessionId: 'thread',
+    projectRoot: root, projectStorageKey: 'project', attachmentSessionIds: [], legacyReportKeys: [],
+    stateDir: path.join(root, 'state'), reportsDir: path.join(root, 'state', 'reports') };
+  const store = new FileSessionFileStore();
+  const file = await store.resolveFile(scope, 'large.md');
+  await assert.rejects(store.readFile(scope, file.id), (error: unknown) => {
+    assert.ok(error instanceof SessionFileTooLargeError);
+    assert.equal(error.maxBytes, 64 * 1024 * 1024);
+    return true;
+  });
+  const held: CodexWebSessionFileContent[] = [];
+  try {
+    for (let index = 0; index < 4; index++) held.push(await store.openContent(scope, file.id));
+    await assert.rejects(store.openContent(scope, file.id), SessionFileBusyError);
+    for (const content of held) {
+      assert.equal(content.data.length, 0);
+      assert.equal(content.contentLength, size);
+      assert.equal(content.stream!.readableHighWaterMark, 64 * 1024);
+      // An unconsumed download must stop pulling data at its high-water mark.
+      content.stream!.read(0);
+    }
+    await new Promise(resolve => setTimeout(resolve, 30));
+    for (const content of held) assert.ok(content.stream!.readableLength <= 64 * 1024);
+  } finally {
+    await Promise.all(held.map(content => new Promise<void>(resolve => {
+      content.stream!.once('close', resolve);
+      content.release();
+      content.release();
+    })));
+  }
+  // Closing all streams restores capacity for the next operation.
+  const preview = await store.openContent(scope, file.id, { preview: true });
+  try {
+    assert.equal(preview.stream, undefined);
+    assert.equal(preview.truncated, true);
+    assert.equal(preview.data.length, 256 * 1024);
+    assert.equal(preview.file.sizeBytes, size);
+    assert.equal(preview.data.subarray(0, 17).toString(), '# Large document\n');
+  } finally { preview.release(); }
+});
+
+test('native file form transport accepts only one bounded body bearer and never authenticates other routes', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-web-native-form-'));
+  await fs.writeFile(path.join(root, 'notes.md'), '# Complete file\n');
+  let valid = true;
+  const originalAuth = singleUserAuth();
+  const server = createCodexWebServer({
+    auth: { ...originalAuth, verifyToken: token => valid ? originalAuth.verifyToken(token) : Promise.resolve(null) },
+    runtime: runtimeForProjects({ thread: root }) as any, config: createConfig(root, root),
+  });
+  t.after(async () => { await server.stop(); await fs.rm(root, { recursive: true, force: true }); });
+  await server.start();
+  const { file } = await (await resolveFile(server.baseUrl, 'thread', 'notes.md')).json();
+  const url = `${server.baseUrl}${file.contentUrl.replace(/\/content$/u, '/download')}`;
+  const cases = [
+    { body: 'access_token=local-token', headers: { 'Content-Type': 'text/plain' }, status: 400 },
+    { body: 'access_token=local-token&access_token=other', status: 400 },
+    { body: 'access_token=local-token&path=/etc/passwd', status: 400 },
+    { body: '', status: 400 },
+    { body: 'access_token=invalid', status: 401 },
+    { body: `access_token=${'x'.repeat(4096)}`, status: 413 },
+    { body: 'access_token=local-token', headers: { Authorization: 'Bearer local-token' }, status: 400 },
+  ];
+  for (const item of cases) {
+    const response = await fetch(url, { method: 'POST', body: item.body,
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...item.headers } });
+    assert.equal(response.status, item.status);
+    assert.equal(response.headers.get('set-cookie'), null);
+    assert.equal(response.headers.get('location'), null);
+    assert.doesNotMatch(await response.text(), /local-token|\/etc\/passwd/u);
+  }
+  const unauthorized = await fetch(`${url}?access_token=local-token`);
+  assert.equal(unauthorized.status, 401);
+  const unrelated = await fetch(`${server.baseUrl}/api/runtime/reload`, {
+    method: 'POST', body: new URLSearchParams({ access_token: 'local-token' }),
+  });
+  assert.equal(unrelated.status, 401);
+  valid = false;
+  const revoked = await fetch(url, { method: 'POST', body: new URLSearchParams({ access_token: 'local-token' }) });
+  assert.equal(revoked.status, 401, 'resolving a file does not grant a lasting download credential');
 });

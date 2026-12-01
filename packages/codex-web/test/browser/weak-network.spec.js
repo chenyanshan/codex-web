@@ -74,7 +74,8 @@ test('online and focus recover a failed initial auth once, before applying prelo
   expect(requests).toBe(2);
 });
 
-test('HTML gateway failures retry the same SSE cursor without ending the running task', async ({ page }, testInfo) => {
+for (const statuses of [[502, 503], [520, 522, 524]]) {
+test(`HTML gateway ${statuses.join('/')} failures retry the same SSE cursor without ending the running task`, async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop');
   const requests = [];
   let finished = false;
@@ -93,23 +94,28 @@ test('HTML gateway failures retry the same SSE cursor without ending the running
   await page.route('**/api/turns/turn_browser_active/events*', async (route) => {
     requests.push(new URL(route.request().url()));
     if (requests.length === 1) return route.fulfill({ contentType: 'text/event-stream', body: `id: 7\ndata: ${JSON.stringify({ type: 'turn.started', turnId: 'turn_browser_active', sequence: 7 })}\n\n` });
-    if (requests.length <= 3) return route.fulfill({ status: requests.length === 2 ? 502 : 503, contentType: 'text/html', body: '<html>Temporary gateway error</html>' });
+    if (requests.length <= statuses.length + 1) return route.fulfill({ status: statuses[requests.length - 2], contentType: 'text/html', body: '<html>Temporary gateway error</html>' });
     await waiting;
     finished = true;
     return route.fulfill({ contentType: 'text/event-stream', body: `id: 8\ndata: ${JSON.stringify({ type: 'assistant.final', turnId: 'turn_browser_active', itemId: 'resumed_answer', sequence: 8, text: 'Resumed answer once' })}\n\nid: 9\ndata: ${JSON.stringify({ type: 'turn.completed', turnId: 'turn_browser_active', sequence: 9, status: 'completed' })}\n\n` });
   });
   await page.goto('/');
   await page.locator('button[data-session-id="session_browser_fixture"]').click();
-  await expect.poll(() => requests.length, { timeout: 15000 }).toBeGreaterThanOrEqual(4);
+  await page.locator('#prompt-input').fill('Keep this draft during gateway recovery');
+  await expect.poll(() => requests.length, { timeout: 25000 }).toBeGreaterThanOrEqual(statuses.length + 2);
+  await expect(page.locator('#prompt-input')).toHaveValue('Keep this draft during gateway recovery');
+  await expect(page.locator('.composer-error')).toHaveCount(0);
   expect(await page.evaluate(() => globalThis.__weakNet.state.pendingTurn)).toBe(true);
   expect(requests.slice(1).every((url) => url.searchParams.get('after') === '7')).toBe(true);
   await expect(page.locator('#visible-stop-button')).toBeVisible();
-  await expect(page.locator('#timeline')).not.toContainText('HTTP 502');
+  for (const status of statuses) await expect(page.locator('#timeline')).not.toContainText(`HTTP ${status}`);
   release();
   await expect(page.locator('#timeline')).toContainText('Resumed answer once');
   await expect.poll(() => page.evaluate(() => globalThis.__weakNet.state.pendingTurn)).toBe(false);
   await expect(page.getByText('Resumed answer once', { exact: true })).toHaveCount(1);
 });
+
+}
 
 test('late model defaults preserve a manually chosen draft reasoning level', async ({ page }, testInfo) => {
   test.skip(!['desktop', 'mobile-portrait'].includes(testInfo.project.name));

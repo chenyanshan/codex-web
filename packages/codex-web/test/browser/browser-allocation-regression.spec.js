@@ -45,6 +45,37 @@ test('streamed tool output preserves existing message nodes and draft while deta
   await page.screenshot({ path: info.outputPath('tool-output-preserves-messages.png'), animations: 'disabled' });
 });
 
+test('unchanged full renders reuse the visible window without reading or serializing message body text', async ({ page }) => {
+  const result = await page.evaluate(() => {
+    const { state, render } = globalThis.__allocationTest;
+    const marker = 'visible-transcript-content-';
+    let inspected = 0;
+    let serialized = 0;
+    const history = Array.from({ length: 1_200 }, (_, index) => {
+      const text = index < 1_120 ? `Previous message ${index}` : marker + 'message body '.repeat(920);
+      return { id: `history_${index}`, kind: 'message', role: 'user', label: 'You',
+        get text() { inspected++; return text; } };
+    });
+    state.timeline = history;
+    render();
+    const nodes = [...document.querySelectorAll('#timeline [data-timeline-id]')];
+    inspected = 0;
+    const stringify = JSON.stringify;
+    JSON.stringify = (...args) => {
+      const output = stringify(...args);
+      if (typeof output === 'string' && output.includes(marker)) serialized += output.length;
+      return output;
+    };
+    try {
+      for (let i = 0; i < 10; i++) render();
+    } finally {
+      JSON.stringify = stringify;
+    }
+    return { count: nodes.length, kept: nodes.every(node => node.isConnected), inspected, serialized };
+  });
+  expect(result).toEqual({ count: 80, kept: true, inspected: 0, serialized: 0 });
+});
+
 test('Chinese protection preserves literal markers and repeated dates reuse formatters', async ({ page }) => {
   const result = await page.evaluate(() => {
     const api = globalThis.__allocationTest;

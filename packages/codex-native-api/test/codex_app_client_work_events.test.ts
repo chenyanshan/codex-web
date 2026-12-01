@@ -111,6 +111,7 @@ test('app client sends persisted permission settings when resuming a thread', as
     assert.equal(params.approvalPolicy, 'never');
     assert.equal(params.sandbox, 'danger-full-access');
     assert.equal(params.developerInstructions, 'Use the projected web context.');
+    assert.equal(params.excludeTurns, true);
     assert.equal(Object.hasOwn(params, 'sandboxPolicy'), false);
     return {};
   };

@@ -11,7 +11,7 @@ async function fixture() {
   const calls: any[] = [];
   const load = context.CodexWebSessionLoader.createLoader({
     state: { timelineCache: new Map() }, getOwner: () => owner,
-    apiFetch: (path: string, options: any) => new Promise((resolve, reject) => calls.push({ path, signal: options.signal, resolve, reject })),
+    apiFetch: (path: string, options: any) => new Promise((resolve, reject) => calls.push({ path, ...options, resolve, reject })),
     isFatalSessionOpenError: (error: any) => error.status === 403,
     timelinesHaveStableOverlap: () => false, mergeLatestTimelineHistory: (_: any, items: any) => items,
   });
@@ -52,6 +52,94 @@ test('progress reentry reuses settled status while history remains pending', asy
   fulfill(calls[1]); await opening; await reentry;
 });
 
+test('scoped history and status reads share their corresponding transport and keep independent cancellation', async () => {
+  const { load, calls, fulfill } = await fixture();
+  const summary = { id: 'one' };
+  const anchors = [{ id: 'message alias' }];
+  const controller = new AbortController();
+  const opening = load(summary, { anchors });
+  const canceled = assert.rejects(load(summary, { resource: 'status', signal: controller.signal }), { name: 'AbortError' });
+  const status = load(summary, { resource: 'status' });
+  const history = load(summary, { resource: 'history', anchors });
+  assert.deepEqual(calls.map(call => call.path), ['/api/sessions/one/status', '/api/sessions/one/timeline?limit=50&anchor=message%20alias']);
+  assert.equal(calls[1].headers['X-Codex-Include-Turn-Snapshot'], 'false');
+  controller.abort(); await canceled;
+  assert.ok(calls.every(call => !call.signal.aborted));
+  fulfill(calls[0]);
+  const statusResult = await status;
+  assert.equal(statusResult.turnSnapshot.turnId, 'running');
+  assert.equal(statusResult.hasTimelineData, false);
+  assert.equal(statusResult.historyPending, false);
+  assert.equal(statusResult.timelinePage, null);
+  fulfill(calls[1]);
+  const historyResult = await history;
+  assert.equal(historyResult.hasStatusData, false);
+  assert.equal(historyResult.statusPending, false);
+  assert.equal(historyResult.timelinePage.nextBefore, 'older');
+  assert.equal(historyResult.turnSnapshot, null);
+  assert.equal((await opening).session.activeTurnId, 'running');
+});
+
+test('each failed lane can retry while the original successful sibling remains in flight', async () => {
+  for (const [resource, failedIndex] of [['status', 0], ['history', 1]] as const) {
+    const { load, calls, fulfill } = await fixture();
+    const stages: any[] = [];
+    const opening = load({ id: 'one' }, { onProgress: (payload: any) => stages.push(payload) });
+    const failed = calls[failedIndex], sibling = calls[1 - failedIndex];
+    failed.reject({ status: 503 });
+    await tick();
+    assert.equal(stages.length, 1);
+    assert.ok(stages[0][`${resource}Error`]);
+    const retry = load({ id: 'one' }, { resource });
+    assert.equal(calls.length, 3);
+    assert.equal(calls[2].path, failed.path);
+    fulfill(calls[2]);
+    assert.equal((await retry)[`${resource}Error`], '');
+    assert.equal(sibling.signal.aborted, false);
+    fulfill(sibling);
+    assert.equal((await opening)[`${resource}Error`], stages[0][`${resource}Error`]);
+  }
+});
+
+test('an unsupported scoped read rejects without requesting a legacy combined detail', async () => {
+  for (const resource of ['status', 'history']) {
+    const { load, calls } = await fixture();
+    const failed = assert.rejects(load({ id: 'one' }, { resource }), { status: 404 });
+    calls[0].reject({ status: 404 });
+    await failed;
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('raw page boundaries and ownership remain independent of a joined cached preview', async () => {
+  const context: any = { AbortController, structuredClone };
+  vm.runInNewContext(await readFile(new URL('../public/session-loader.js', import.meta.url), 'utf8'), context);
+  const rawItem = { id: 'fresh', text: 'authoritative', timeline: { id: 'fresh', aliases: ['optimistic'] }, attachments: [{ path: '/fixture/a.txt' }] };
+  const payload = { session: { id: 'one' }, items: [rawItem], hasMore: true, nextBefore: 'tl1.before', hasNewer: false,
+    nextAfter: 'legacy-tail-marker', timelineCheckpoint: { generation: 'generation-a', revision: 2 }, anchorFound: false, resetRequired: true };
+  const load = context.CodexWebSessionLoader.createLoader({
+    state: { timelineCache: new Map([['one', { history: [{ id: 'cached', text: 'preview' }] }]]) },
+    apiFetch: async (path: string) => path.includes('/timeline') ? payload : { session: { id: 'one' } },
+    isFatalSessionOpenError: () => false, timelinesHaveStableOverlap: () => true,
+    mergeLatestTimelineHistory: (cache: any[], items: any[]) => [...cache, ...items],
+  });
+  const [first, second] = await Promise.all([load({ id: 'one' }), load({ id: 'one' })]);
+  assert.equal(first.session.timeline.length, 2);
+  assert.equal(first.timelinePage.items.length, 1);
+  assert.equal(first.timelinePage.nextBefore, 'tl1.before');
+  assert.equal(first.timelinePage.nextAfter, null);
+  assert.equal(first.timelinePage.generation, 'generation-a');
+  assert.equal(first.timelinePage.anchorFound, false);
+  assert.equal(first.timelinePage.resetRequired, true);
+  first.timelinePage.items[0].text = 'caller-owned';
+  first.timelinePage.items[0].timeline.aliases.push('another');
+  first.timelinePage.items[0].attachments[0].path = '/changed';
+  assert.equal(second.timelinePage.items[0].text, 'authoritative');
+  assert.equal(second.timelinePage.items[0].timeline.aliases.length, 1);
+  assert.equal(second.timelinePage.items[0].attachments[0].path, '/fixture/a.txt');
+  assert.equal(rawItem.text, 'authoritative');
+});
+
 test('latest and different history anchors do not share timeline semantics', async () => {
   const { load, calls, fulfill } = await fixture();
   const reads = [load({ id: 'one' }), load({ id: 'one' }, { latest: true }),
@@ -59,6 +147,95 @@ test('latest and different history anchors do not share timeline semantics', asy
   assert.equal(calls.filter(call => call.path.endsWith('/status')).length, 1);
   assert.equal(calls.filter(call => call.path.includes('/timeline')).length, 4);
   calls.forEach(fulfill); await Promise.all(reads);
+});
+
+test('standalone status shares an open read with isolated data and independent cancellation', async () => {
+  const { load, calls, fulfill } = await fixture();
+  const background = new AbortController();
+  const polling = load.readStatus('one', { signal: background.signal, trackConnection: false });
+  const cancelled = assert.rejects(polling, { name: 'AbortError' });
+  const opening = load({ id: 'one' });
+  const status = load.readStatus('one');
+  assert.deepEqual(calls.map(call => call.path), ['/api/sessions/one/status', '/api/sessions/one/timeline?limit=50']);
+  assert.equal(calls[0].trackConnection, false);
+  background.abort();
+  await cancelled;
+  assert.equal(calls[0].signal.aborted, false);
+  const summary = { id: 'one', settings: { metadata: { favorite: true } } };
+  calls[0].resolve({ session: summary });
+  (await status).settings.metadata.favorite = false;
+  fulfill(calls[1]);
+  assert.equal((await opening).session.settings.metadata.favorite, true);
+  assert.equal(summary.settings.metadata.favorite, true);
+});
+
+test('approval status shares the existing status request and projects only a matching published decision', async () => {
+  const { load, calls } = await fixture();
+  const summary = load.readStatus('one');
+  const approval = load.readApprovalStatus('one', { approvalId: 'current', turnId: 'running' });
+  const otherTurn = load.readApprovalStatus('one', { approvalId: 'current', turnId: 'old' });
+  assert.deepEqual(calls.map(call => call.path), ['/api/sessions/one/status']);
+  calls[0].resolve({ session: { id: 'one', activeTurnId: 'running' }, turnSnapshot: {
+    turnId: 'running', events: [
+      { type: 'approval.resolved', turnId: 'old', approvalId: 'current', decision: 'denied' },
+      { type: 'approval.resolved', turnId: 'running', approvalId: 'different', decision: 'denied' },
+      { type: 'approval.resolved', turnId: 'running', approvalId: 'current', decision: 'accepted' },
+    ],
+  } });
+  const result = await approval;
+  assert.equal(result.decision, 'accepted');
+  assert.equal(result.turnSnapshot, undefined);
+  result.session.activeTurnId = 'subscriber-only';
+  assert.equal((await summary).activeTurnId, 'running');
+  assert.equal((await otherTurn).decision, '');
+});
+
+test('approval status falls back to an older status route without tracking a global connection error', async () => {
+  const { load, calls } = await fixture();
+  const approval = load.readApprovalStatus('one', { approvalId: 'current', turnId: 'running' });
+  assert.equal(calls[0].trackConnection, false);
+  calls[0].reject({ status: 404 });
+  await tick();
+  assert.deepEqual(calls.map(call => call.path), ['/api/sessions/one/status', '/api/sessions/one']);
+  assert.equal(calls[1].trackConnection, false);
+  calls[1].resolve({ session: { id: 'one' } });
+  assert.equal((await approval).decision, '');
+});
+
+test('single-message reads share matching anchors with independent cancellation and payloads', async () => {
+  const { load, calls } = await fixture();
+  const client = new AbortController(), remaining = new AbortController();
+  const anchors = ['canonical-id', 'old alias'];
+  const canceled = load.readMessage('one', anchors, { signal: client.signal });
+  const rejected = assert.rejects(canceled, { name: 'AbortError' });
+  const first = load.readMessage('one', anchors, { signal: remaining.signal });
+  const second = load.readMessage('one', anchors, { signal: remaining.signal });
+  const observed = load.readMessage('one', anchors, { signal: remaining.signal, observed: true });
+  assert.deepEqual(calls.map(call => call.path), [
+    '/api/sessions/one/timeline?limit=1&anchor=canonical-id&anchor=old%20alias',
+    '/api/admin/sessions/one/timeline?limit=1&anchor=canonical-id&anchor=old%20alias',
+  ]);
+  client.abort();
+  await rejected;
+  assert.ok(calls.every(call => !call.signal.aborted));
+  const payload = { anchorFound: true, items: [{ id: 'canonical-id', text: 'full', timeline: { aliases: ['old alias'] }, attachments: [{ id: 'one' }] }] };
+  calls.forEach(call => call.resolve(payload));
+  const [result, other] = await Promise.all([first, second, observed]);
+  result.items[0].timeline.aliases.push('changed');
+  result.items[0].attachments[0].id = 'changed';
+  assert.deepEqual(Array.from(other.items[0].timeline.aliases), ['old alias']);
+  assert.equal(other.items[0].attachments[0].id, 'one');
+});
+
+test('cached anchor calibration shares an overlapping session-open history read', async () => {
+  const { load, calls, fulfill } = await fixture();
+  const controller = new AbortController();
+  const calibration = load.readAnchoredTimeline('one', ['stable'], { signal: controller.signal });
+  const opening = load({ id: 'one' }, { anchors: [{ id: 'stable' }] });
+  assert.deepEqual(calls.map(call => call.path), ['/api/sessions/one/timeline?limit=50&anchor=stable', '/api/sessions/one/status']);
+  calls.forEach(fulfill);
+  assert.equal((await calibration).items[0].id, 'message');
+  assert.equal((await opening).timelinePage.items[0].id, 'message');
 });
 
 test('one cancelled subscriber cannot abort another; all cancellations abort transport', async () => {

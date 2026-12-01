@@ -6,6 +6,7 @@ import type { CodexWebTimelineMessage } from './session_timeline_store.js';
 
 export interface TimelineCheckpoint { generation: string; revision: number }
 export interface TimelineIdentity extends TimelineCheckpoint { id: string; position: number; version: number; aliases: string[] }
+export interface TimelineProjectionState extends TimelineCheckpoint { historyDigest: string | null }
 type Message = CodexWebTimelineMessage;
 // live: 0 = provider-confirmed, 1 = not yet observed in native history, 2 = live update to a confirmed item.
 interface Row { id: string; position: number; version: number; payload: string; bytes: number; changed: number; live: number }
@@ -37,6 +38,10 @@ export class CanonicalTimelineStore {
   checkpoint(session: string): TimelineCheckpoint {
     this.ensure(session);
     return this.db.prepare('SELECT generation,revision FROM sessions WHERE session=?').get(session) as unknown as TimelineCheckpoint;
+  }
+  /** The digest covers authoritative history, including items outside the retained rows. */
+  projectionState(session: string): TimelineProjectionState | undefined {
+    return this.db.prepare('SELECT generation, revision, history_digest AS historyDigest FROM sessions WHERE session=?').get(session) as unknown as TimelineProjectionState | undefined;
   }
   list(session: string): Message[] {
     const checkpoint = this.checkpoint(session);

@@ -13,10 +13,9 @@ test('activity dates preserve default locale formatting with one reusable format
   const view = createRenderer({
     t: (key: string, params: Record<string, unknown> = {}) => key.replace(/\{([^}]+)\}/gu, (_, name) => String(params[name] ?? `{${name}}`)),
     escapeHtml: String, escapeAttribute: String,
-    workDetailsForItem: () => [], workTurnStatus: () => '',
   });
-  const renderAt = (value: unknown) => view.renderWorkItem({ turnId: 'turn' }, {
-    activityState: { agents: [{ threadId: 'agent', status: 'completed', observedAt: value }] },
+  const renderAt = (value: unknown) => view.renderWorkItem({
+    turnId: 'turn', activity: { agents: [{ threadId: 'agent', status: 'completed', observedAt: value }] },
   });
   for (const value of [undefined, null, NaN, Infinity, '1700000000000']) {
     assert.match(renderAt(value), /Last observed: <\/small>/u);

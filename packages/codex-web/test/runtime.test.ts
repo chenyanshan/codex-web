@@ -1655,7 +1655,8 @@ test('runtime forwards developer instructions to the native turn client', async 
     developerInstructions: 'Use the codex-web-user-context skill when needed.',
   } as any);
 
-  assert.equal(startTurnCalls[0]?.developerInstructions, 'Use the codex-web-user-context skill when needed.');
+  assert.match(startTurnCalls[0]?.developerInstructions ?? '', /Use the codex-web-user-context skill when needed\./u);
+  assert.match(startTurnCalls[0]?.developerInstructions ?? '', /prefer artifacts\//u);
 });
 
 test('runtime scopes local API environment to each resumed session and leaves ordinary sessions clean', async () => {
@@ -2367,6 +2368,7 @@ test('runtime starts managed turns for active goal commands and keeps other goal
   let currentGoal: ProviderThreadGoal | null = null;
   let startTurnCalls = 0;
   const goalStartCalls: Array<{ objective: string | null; status: string | null }> = [];
+  const goalSettings: Array<Parameters<NonNullable<CodexWebRuntimeClient['startThreadGoal']>>[0]['turnSettings']> = [];
   let goalTurnSequence = 0;
   const setCalls: Array<{
     threadId: string;
@@ -2381,6 +2383,7 @@ test('runtime starts managed turns for active goal commands and keeps other goal
     listThreads: async () => ({ items: [createThread('thread_goal')], nextCursor: null }),
     startThread: async () => ({ threadId: 'thread_goal', cwd: '/workspace', title: 'Thread' }),
     readThread: async () => createThread('thread_goal'),
+    resumeThread: async () => ({ model: 'gpt-6-astra', reasoningEffort: 'high' }),
     writeConfigValue: async () => {},
     getThreadGoal: async () => currentGoal,
     setThreadGoal: async ({ threadId, origin, objective = null, status = null, suppressAutoTurn = false }) => {
@@ -2403,9 +2406,11 @@ test('runtime starts managed turns for active goal commands and keeps other goal
       status = null,
       onGoalUpdated,
       onTurnStarted,
+      turnSettings,
     }) => {
       assert.equal(origin, 'user');
       goalStartCalls.push({ objective, status });
+      goalSettings.push(turnSettings);
       currentGoal = {
         threadId,
         objective: objective ?? currentGoal?.objective ?? '',
@@ -2454,7 +2459,11 @@ test('runtime starts managed turns for active goal commands and keeps other goal
     eventBus: new CodexWebEventBus(),
   });
 
-  const created = await runtime.startTurn('thread_goal', { text: '/goal improve benchmark coverage' });
+  const created = await runtime.startTurn('thread_goal', {
+    text: '/goal improve benchmark coverage',
+    settings: { model: 'gpt-6-astra', reasoningEffort: 'max', serviceTier: 'priority' },
+    developerInstructions: 'Use this session context.',
+  });
   assert.equal((created as any).type, 'command');
   assert.equal((created as any).command.name, 'goal');
   assert.match((created as any).command.message, /Goal set/u);
@@ -2466,7 +2475,7 @@ test('runtime starts managed turns for active goal commands and keeps other goal
   const paused = await runtime.startTurn('thread_goal', { text: '/goal pause' });
   assert.equal((paused as any).command.goal.status, 'paused');
 
-  const resumed = await runtime.startTurn('thread_goal', { text: '/goal resume' });
+  const resumed = await runtime.startTurn('thread_goal', { text: '/goal resume', settings: { reasoningEffort: 'xhigh' } });
   assert.equal((resumed as any).command.goal.status, 'active');
   assert.equal((resumed as any).turnId, 'turn_goal_2');
   await new Promise((resolve) => setImmediate(resolve));
@@ -2507,6 +2516,12 @@ test('runtime starts managed turns for active goal commands and keeps other goal
     { objective: null, status: 'active' },
     { objective: 'improve product experience', status: 'active' },
   ]);
+  assert.deepEqual(goalSettings.map(settings => settings?.effort), ['max', 'xhigh', 'xhigh']);
+  assert.equal(goalSettings[0]?.model, 'gpt-6-astra');
+  assert.equal(goalSettings[0]?.serviceTier, 'priority');
+  assert.match(goalSettings[0]?.developerInstructions ?? '', /Use this session context\./u);
+  assert.match(goalSettings[0]?.developerInstructions ?? '', /prefer artifacts\//u);
+  assert.equal((await runtime.readSession('thread_goal'))?.settings.reasoningEffort, 'xhigh');
 });
 
 test('runtime handles help slash command without starting a native turn', async () => {

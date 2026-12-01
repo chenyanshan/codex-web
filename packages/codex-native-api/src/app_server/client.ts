@@ -1,5 +1,6 @@
 import type { TurnStartParams as ExperimentalTurnStartParams } from './generated/experimental/v2/TurnStartParams.js';
 import type { ThreadStartParams as ExperimentalThreadStartParams } from './generated/experimental/v2/ThreadStartParams.js';
+import type { ThreadSettingsUpdateParams } from './generated/experimental/v2/ThreadSettingsUpdateParams.js';
 import type { ThreadListResponse } from './generated/stable/v2/ThreadListResponse.js';
 import type { ThreadReadResponse } from './generated/stable/v2/ThreadReadResponse.js';
 import type { ThreadStartResponse } from './generated/stable/v2/ThreadStartResponse.js';
@@ -32,8 +33,9 @@ import type { ClientRequest } from './generated/stable/ClientRequest.js';
 import type { InitializeResponse } from './generated/stable/InitializeResponse.js';
 import { request, type TransportHost } from './transport.js';
 
-export type AppServerMethod = ClientRequest['method'];
-type GeneratedParams<M extends AppServerMethod> = Extract<ClientRequest, { method: M }>['params'];
+export type AppServerMethod = ClientRequest['method'] | 'thread/settings/update';
+type GeneratedParams<M extends AppServerMethod> = M extends 'thread/settings/update'
+  ? ThreadSettingsUpdateParams : Extract<ClientRequest, { method: M }>['params'];
 // ts-rs maps u64 to bigint, whereas the JSON wire encodes timeoutSecs as a number.
 export type AppServerParams<M extends AppServerMethod> = M extends 'mcpServer/oauth/login'
   ? Omit<GeneratedParams<M>, 'timeoutSecs'> & { timeoutSecs?: number | null }
@@ -53,6 +55,7 @@ type Responses = { initialize: InitializeResponse; 'config/mcpServer/reload': Re
   'thread/goal/get': ThreadGoalGetResponse;
   'thread/goal/set': ThreadGoalSetResponse;
   'thread/goal/clear': ThreadGoalClearResponse;
+  'thread/settings/update': Record<string, never>;
   'turn/start': TurnStartResponse;
   'turn/steer': TurnSteerResponse;
   'turn/interrupt': TurnInterruptResponse;

@@ -1,8 +1,9 @@
 import { test, expect } from '@playwright/test';
+import { installAdminFixture } from './helpers/admin-fixture.js';
 
 test.use({ serviceWorkers: 'block' });
 
-for (const asset of ['app.js', 'admin-data.js']) {
+for (const asset of ['app.js', 'session-loader.js']) {
   test(`cold startup recovers from a failed ${asset} without clearing device state`, async ({ page }) => {
     await page.addInitScript(() => {
       localStorage.setItem('codexWebLanguage', 'zh-CN');
@@ -19,6 +20,63 @@ for (const asset of ['app.js', 'admin-data.js']) {
     expect(await page.evaluate(() => localStorage.getItem('frontendRecoveryDraftSentinel'))).toBe('keep-this-draft');
   });
 }
+
+test('admin resources stay out of startup and a failed module retries within the workspace', async ({ page }, info) => {
+  test.skip(!['desktop', 'mobile-portrait'].includes(info.project.name));
+  await installAdminFixture(page);
+  const assetRequests = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (/^\/admin-(?:ui\.(?:js|css)|(?:data|editor)\.js)$/u.test(url.pathname)) assetRequests.push(url);
+  });
+  let fail = true;
+  await page.route('**/admin-data.js?*', route => fail ? route.abort('failed') : route.fallback());
+  let releaseEditor;
+  const heldEditor = new Promise(resolve => { releaseEditor = resolve; });
+  await page.route('**/admin-editor.js?*', async route => { await heldEditor; await route.fallback(); });
+  await page.goto('/');
+  await expect(page.locator('.session-list[aria-busy="false"]')).toBeVisible();
+  expect(assetRequests).toHaveLength(0);
+  await page.evaluate(() => { window.adminRecoverySentinel = true; });
+  if (info.project.name === 'mobile-portrait') await page.locator('#mobile-sidebar-toggle-button').click();
+  await page.locator('#open-admin-console-button').click();
+  await expect(page.locator('#retry-admin-console')).toBeVisible();
+  fail = false;
+  await page.locator('#retry-admin-console').click();
+  await expect.poll(() => assetRequests.filter(url => url.pathname === '/admin-data.js').length).toBe(2);
+  expect(assetRequests.filter(url => url.pathname === '/admin-editor.js')).toHaveLength(1);
+  releaseEditor();
+  await expect(page.getByRole('heading', { name: 'Session Audit' })).toBeVisible();
+  await expect(page.locator('[data-admin-session-id]')).toHaveCount(2);
+  expect(await page.evaluate(() => window.adminRecoverySentinel)).toBe(true);
+  const attempts = assetRequests.filter(url => url.pathname === '/admin-data.js');
+  expect(attempts).toHaveLength(2);
+  expect(attempts[0].searchParams.has('v')).toBe(true);
+  expect(attempts[1].searchParams.get('v')).toBe(attempts[0].searchParams.get('v'));
+  expect(attempts[1].searchParams.get('attempt')).toBe('2');
+});
+
+test('settings can retry an unavailable admin stylesheet before opening the mode confirmation', async ({ page }, info) => {
+  test.skip(info.project.name !== 'desktop');
+  await installAdminFixture(page);
+  let fail = true;
+  await page.route('**/admin-ui.css?*', route => fail ? route.abort('failed') : route.fallback());
+  await page.goto('/');
+  await page.locator('#open-app-settings-button').click();
+  await expect(page.locator('#retry-admin-settings')).toBeVisible();
+  await expect(page.locator('#load-auth-devices')).toBeEnabled();
+  await expect(page.locator('#admin-multi-user-toggle')).toBeDisabled();
+  fail = false;
+  await page.locator('#retry-admin-settings').click();
+  const mode = page.locator('#admin-multi-user-toggle');
+  await expect(mode).toBeChecked();
+  await expect(mode).toBeEnabled();
+  await expect(page.locator('#retry-admin-settings')).toHaveCount(0);
+  await mode.click();
+  await expect(page.locator('.admin-confirm-dialog')).toBeVisible();
+  await page.locator('.admin-confirm-dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(mode).toBeChecked();
+});
 
 test('a stalled startup offers bounded recovery and can still finish loading', async ({ page }) => {
   await page.clock.install();

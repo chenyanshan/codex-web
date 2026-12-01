@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
+import { paginateSessionTimeline } from '../src/session_timeline_page.js';
 
 function observerTimelinePage(payload) {
   const { timeline = [], ...session } = payload.session;
@@ -17,6 +18,8 @@ const pwaPullRefreshUrl = new URL('../public/pwa-pull-refresh.js', import.meta.u
 const themeInitUrl = new URL('../public/theme-init.js', import.meta.url);
 const uiCopyUrl = new URL('../public/ui-copy.js', import.meta.url);
 const uiKitUrl = new URL('../public/ui-kit.js', import.meta.url);
+const appSettingsViewUrl = new URL('../public/app-settings-view.js', import.meta.url);
+const settingsStylesUrl = new URL('../public/settings-ui.css', import.meta.url);
 const attachmentUtilsUrl = new URL('../public/attachment-utils.js', import.meta.url);
 const markdownRendererUrl = new URL('../public/markdown-renderer.js', import.meta.url);
 const adminUiUrl = new URL('../public/admin-ui.js', import.meta.url);
@@ -174,7 +177,7 @@ test('rerendered element listeners use abortable render and timeline lifecycles'
   assert.match(app, /function listenTimeline\([\s\S]*timelineEventController\?\.signal/u);
   assert.match(app, /function listenWithSignal\([\s\S]*target\.addEventListener\(type, listener, normalizedOptions\)/u);
   assert.match(app, /function refreshChatDynamicUi\([^)]*\)[\s\S]*beginTimelineEventBindings\(\);[\s\S]*updateTimelineProjectionDom/u);
-  assert.match(app, /if \(!updateTimelineProjectionDom\([\s\S]*timeline\.innerHTML = renderTimeline\(\)/u);
+  assert.match(app, /if \(!sameContext \|\| !updateTimelineProjectionDom\([\s\S]*timeline\.innerHTML = renderTimeline\(next\)/u);
 });
 
 test('mobile UI leaves device orientation under user control', async () => {
@@ -675,6 +678,33 @@ test('changing existing session settings patches the session settings endpoint',
     personality: 'pragmatic',
   });
 });
+
+for (const outcome of ['success', 'missing', 'unauthorized']) {
+  test(`late session settings ${outcome} keeps the newly selected session and its error`, async () => {
+    let complete;
+    const { api } = await loadAppHarness({ fetch: () => new Promise(resolve => { complete = resolve; }) });
+    api.state.token = 'token';
+    api.state.authSession = { id: 'auth_settings' };
+    api.state.sessionId = 'session_a';
+    api.state.currentSession = { id: 'session_a', cwd: '/repo', settings: {} };
+    const pending = api.updateSessionSettings({ model: 'gpt-5-mini' });
+    await flushMicrotasks();
+    api.state.sessionId = 'session_b';
+    api.state.currentSession = { id: 'session_b', cwd: '/repo', settings: {} };
+    api.state.prompt = 'Keep this unsent draft';
+    api.state.error = 'Current session problem';
+    const status = outcome === 'success' ? 200 : outcome === 'missing' ? 404 : 401;
+    complete({ ok: status === 200, status, json: async () => status === 200
+      ? { session: { id: 'session_a', settings: {} } }
+      : { error: outcome === 'missing' ? 'session_not_found' : 'unauthorized' } });
+    await pending;
+    assert.equal(api.state.sessionId, 'session_b');
+    assert.equal(api.state.currentSession.id, 'session_b');
+    assert.equal(api.state.prompt, 'Keep this unsent draft');
+    assert.equal(api.state.error, 'Current session problem');
+    assert.equal(api.state.authSession.id, 'auth_settings');
+  });
+}
 
 test('repeat opens with a stored token render the app shell before auth verification finishes', async () => {
   const app = await readFile(appUrl, 'utf8');
@@ -1583,12 +1613,12 @@ test('admin console opens entity editors on demand with RBAC controls', async ()
   assert.match(html, /class="admin-record-path" data-i18n-skip>\/repo\/a<\/span>/u);
   assert.doesNotMatch(html, /<th>Internal Name<\/th>/u);
   assert.match(html, /class="admin-row-main" data-i18n-skip>a<\/span>/u);
-  assert.match(html, /<dt>Work details<\/dt>/u);
+  assert.match(html, /class="admin-field-label">Work details<\/span>/u);
   assert.match(html, /name="cwd"/u);
   assert.match(html, /name="showWorkDetailsToMembers" type="checkbox" checked/u);
   assert.match(html, /Members can view work details/u);
   assert.match(html, /class="admin-row admin-project-row"/u);
-  assert.match(html, /<dt>Work details<\/dt><dd>Members<\/dd>/u);
+  assert.match(html, /class="admin-field-label">Work details<\/span><span>Members<\/span>/u);
   assert.match(html, /data-admin-edit-project="project_a"/u);
 
   api.state.admin.editingProjectId = 'project_a';
@@ -1639,11 +1669,12 @@ test('admin console opens entity editors on demand with RBAC controls', async ()
   assert.match(html, /id="admin-session-project-filter"/u);
   assert.match(html, /<option value="project_a" data-i18n-skip>a<\/option>/u);
   assert.match(html, /alice · a/u);
-  assert.match(html, /Observer Mode/u);
+  assert.match(html, /Not archived/u);
+  assert.doesNotMatch(html, /Observer Mode/u);
 });
 
 test('admin navigation binds only page buttons so container bubbling cannot restore the old page', async () => {
-  const app = await readFile(appUrl, 'utf8');
+  const [app, adminUi] = await Promise.all([appUrl, adminUiUrl].map(url => readFile(url, 'utf8')));
   const { api } = await loadAppHarness();
 
   api.state.authSession = { id: 'auth_1', principal: { userId: 'admin', isAdmin: true } };
@@ -1653,8 +1684,8 @@ test('admin navigation binds only page buttons so container bubbling cannot rest
   const html = api.renderAdminConsole().innerHTML;
   assert.match(html, /data-admin-current-page="projects"/u);
   assert.doesNotMatch(html, /class="admin-layout" data-admin-page=/u);
-  assert.match(app, /querySelectorAll\('button\[data-admin-page\]'\)/u);
-  assert.doesNotMatch(app, /querySelectorAll\('\[data-admin-page\]'\)/u);
+  assert.match(adminUi, /querySelectorAll\('button\[data-admin-page\]'\)/u);
+  assert.doesNotMatch(app + adminUi, /querySelectorAll\('\[data-admin-page\]'\)/u);
 });
 
 test('admin console defaults to audit, exposes selected-session state, and protects the current account', async () => {
@@ -2906,44 +2937,38 @@ test('admin console uses dense mobile-safe management rows', async () => {
 
   assert.match(styles, /\.admin-console-screen\s*\{[^}]*overflow-y:\s*auto;/su);
   assert.match(styles, /\.admin-console-page\s*\{[^}]*background:\s*color-mix\(in srgb,\s*var\(--panel\) 72%,\s*var\(--bg\)\);/su);
-  assert.match(adminStyles, /\.admin-list\s*\{[^}]*display:\s*grid;/su);
-  assert.match(adminStyles, /\.admin-sidebar\s*\{[^}]*border:\s*1px solid color-mix\(in srgb,\s*var\(--border\) 52%,\s*transparent\);/su);
-  assert.match(adminStyles, /\.admin-sidebar\s*\{[^}]*border-radius:\s*12px;/su);
-  assert.match(adminStyles, /\.admin-sidebar-button\[aria-pressed="true"\]\s*\{[^}]*border-left:\s*3px solid var\(--accent\);/su);
-  assert.match(adminStyles, /\.admin-sidebar-button\[aria-pressed="true"\]\s*\{[^}]*background:\s*var\(--bg-user-shared\);/su);
-  assert.match(adminStyles, /\.admin-editor-panel,\s*\.admin-collection-panel\s*\{[^}]*border-radius:\s*12px;/su);
-  assert.match(adminStyles, /\.admin-filter-row\s*\{[^}]*border-radius:\s*12px;/su);
-  assert.match(adminStyles, /\.admin-console-page :where\(input:not\(\[type="checkbox"\]\),\s*select,\s*textarea\):focus-visible\s*\{[^}]*box-shadow:\s*0 0 0 3px/su);
-  assert.match(adminStyles, /\.admin-row\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/su);
-  assert.match(adminStyles, /\.admin-row\s*\{[^}]*border-radius:\s*10px;/su);
-  assert.match(adminStyles, /\.admin-row\s*\{[^}]*box-shadow:\s*0 1px 3px/su);
+  assert.match(adminStyles, /\.admin-layout\s*\{[^}]*grid-template-columns:\s*200px minmax\(0, 1fr\)/su);
+  assert.match(adminStyles, /\.admin-layout\[data-admin-current-page="sessions"\]\s*\{[^}]*grid-template-columns:\s*200px 400px minmax\(0, 1fr\)/su);
+  assert.match(adminStyles, /\.admin-sidebar\s*\{[^}]*overflow-x:\s*auto;/su);
+  assert.match(adminStyles, /\.admin-sidebar-button\s*\{[^}]*min-height:\s*44px;/su);
+  assert.match(adminStyles, /\.admin-sidebar-button\[aria-current="page"\]\s*\{[^}]*background:\s*var\(--bg-user-shared\);/su);
+  assert.match(adminStyles, /\.admin-row,[\s\S]*?\.admin-editor-panel,[\s\S]*?\{[^}]*border:\s*1px solid var\(--admin-outline\);/su);
+  assert.match(adminStyles, /\.admin-row:hover,\s*\.admin-row:focus-within\s*\{[^}]*border-color:\s*var\(--border-strong\);/su);
+  assert.match(adminStyles, /\.admin-console-page :where\(input:not\(\[type="checkbox"\]\), select, textarea\)\s*\{[^}]*font-size:\s*16px;/su);
+  assert.match(adminStyles, /:focus-visible[\s\S]*?\{\s*outline:\s*2px solid var\(--focus\);/su);
   assert.match(adminStyles, /\.admin-session-list\s*\{[^}]*background:\s*var\(--bg\);/su);
-  assert.match(adminStyles, /\.admin-session-row\s*\{[^}]*border-color:\s*transparent;/su);
-  assert.match(adminStyles, /\.admin-session-row\s*\{[^}]*background:\s*var\(--panel\);/su);
-  assert.match(adminStyles, /\.admin-session-row\[data-selected="true"\]\s*\{[^}]*border-left-color:\s*var\(--accent\);/su);
+  assert.match(adminStyles, /\.admin-session-row\[data-selected="true"\]\s*\{[^}]*box-shadow:\s*inset 3px 0 0 var\(--accent\);/su);
   assert.match(adminStyles, /\.admin-session-row\[data-selected="true"\]\s*\{[^}]*background:\s*var\(--bg-user-shared\);/su);
-  assert.match(adminStyles, /\.admin-row-main\s*\{[^}]*overflow-wrap:\s*anywhere;/su);
-  assert.match(adminStyles, /\.admin-session-row \.admin-row-main\s*\{[^}]*-webkit-line-clamp:\s*2;/su);
-  assert.match(adminStyles, /\.admin-session-row \.admin-row-main\s*\{[^}]*text-overflow:\s*ellipsis;/su);
+  assert.match(adminStyles, /\.admin-row-main[\s,][\s\S]*?\{[^}]*overflow-wrap:\s*anywhere;/su);
+  assert.match(adminStyles, /\.admin-session-row \.admin-row-main,\s*\.admin-session-summary\s*\{[^}]*-webkit-line-clamp:\s*2;/su);
+  assert.doesNotMatch(adminStyles, /\.admin-session-row \.admin-row-main\s*\{[^}]*min-height:/su);
   assert.match(adminStyles, /\.admin-session-open\s*\{[^}]*text-align:\s*left;/su);
   assert.match(adminStyles, /\.admin-console-page \.danger,[\s\S]*\.admin-console-page \.danger:focus-visible:not\(:disabled\)\s*\{[^}]*color:\s*var\(--danger\);/su);
   assert.match(adminUi, /class="admin-row admin-project-row"/u);
   assert.match(adminUi, /class="admin-record-path" data-i18n-skip/u);
-  assert.match(adminUi, /class="admin-record-facts"/u);
-  // The project columns now apply at every width, without a duplicate mobile rule.
-  const adminOverrides = adminStyles.slice(adminStyles.indexOf("/* Use the session list's surfaces"));
-  const baseAdminStyles = adminOverrides.slice(0, adminOverrides.indexOf('@media'));
-  assert.match(baseAdminStyles, /\.admin-console-page \.admin-project-row\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\) auto;/u);
-  assert.match(adminStyles, /\.admin-record-path\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
+  assert.match(adminUi, /class="admin-record-cell"/u);
+  assert.match(adminUi, /class="admin-field-label"/u);
+  assert.match(adminStyles, /\.admin-record-cell[^\{]*\{[^}]*overflow-wrap:\s*anywhere;/u);
+  assert.match(adminStyles, /@container \(min-width:\s*620px\)[\s\S]*?grid-template-columns:\s*var\(--admin-record-columns\);/u);
 });
 
 
 test('session home opens a settings page and keeps logout inside settings', async () => {
-  const app = await readFile(appUrl, 'utf8');
+  const [app, settings] = await Promise.all([appUrl, appSettingsViewUrl].map(url => readFile(url, 'utf8')));
 
   assert.match(app, /function renderAppSettings\(\)/u);
   assert.match(app, /id="open-app-settings-button"/u);
-  assert.match(app, /id="settings-logout-button"/u);
+  assert.match(settings, /id="settings-logout-button"/u);
   assert.doesNotMatch(app, /renderSessionList\(\)[\s\S]{0,900}id="logout-button"/u);
 });
 
@@ -3090,9 +3115,9 @@ test('session layout defaults to current and persists the console workspace inde
 });
 
 test('console session layout styles stay scoped and preserve the current layout', async () => {
-  const styles = await readFile(stylesUrl, 'utf8');
+  const [styles, settingsStyles] = await Promise.all([stylesUrl, settingsStylesUrl].map(url => readFile(url, 'utf8')));
 
-  assert.match(styles, /\.session-layout-toggle\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);/su);
+  assert.match(settingsStyles, /\.session-layout-toggle\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);/su);
   assert.match(styles, /:root\[data-session-layout="console"\] \.message-card\.user\s*\{[^}]*justify-self:\s*stretch;[^}]*border-radius:\s*2px;/su);
   assert.match(styles, /:root\[data-session-layout="console"\] \.timeline\s*\{[^}]*background:\s*var\(--msg-sys-bg\);/su);
   assert.match(styles, /:root\[data-session-layout="console"\] \.message-card\.assistant\s*\{[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;/su);
@@ -3650,9 +3675,9 @@ test('Chinese language setting localizes settings, chat, and admin management UI
   const adminHtml = api.renderAdminConsole().innerHTML;
   assert.match(adminHtml, /管理控制台/u);
   assert.match(adminHtml, /项目管理/u);
-  assert.match(adminHtml, /角色管理/u);
-  assert.match(adminHtml, /用户管理/u);
-  assert.match(adminHtml, /会话审计/u);
+  for (const [page, label] of [['sessions', '会话'], ['projects', '项目'], ['roles', '角色'], ['users', '用户'], ['system', '系统']]) {
+    assert.match(adminHtml, new RegExp(`data-admin-page="${page}"[^>]*>[\\s\\S]*?<span>${label}</span>`, 'u'));
+  }
   api.state.admin.page = 'system';
   assert.match(api.renderAdminConsole().innerHTML, /多用户模式/u);
   assert.match(adminHtml, /保存项目/u);
@@ -3873,7 +3898,7 @@ test('Chinese session list skips bulk localization when returning from chat', as
   api.showSessionList();
   const html = context.document.querySelector('#app').innerHTML;
 
-  assert.match(html, /<main class="session-list" aria-busy="false" data-i18n-skip>/u);
+  assert.match(html, /<main class="session-list" aria-busy="false" data-session-list-query="\/api\/sessions" data-i18n-skip>/u);
   assert.match(html, /<nav class="project-rail-list" data-i18n-skip>/u);
   assert.match(html, /<span class="project-rail-item-main">所有会话<\/span>/u);
   assert.match(html, /<button class="ghost compact-button session-archive"[^>]*aria-label="归档"/u);
@@ -4206,7 +4231,7 @@ test('message input focus uses themed outline instead of browser default blue ri
 
   assert.match(styles, /\.composer textarea:focus\s*\{[^}]*outline:\s*none;/su);
   assert.match(styles, /\.composer textarea:focus\s*\{[^}]*border-color:\s*transparent;/su);
-  assert.match(styles, /\.composer:focus-within\s*\{[^}]*border-color:\s*transparent;/su);
+  assert.match(styles, /\.composer:focus-within\s*\{[^}]*border-color:\s*var\(--focus\);/su);
   assert.doesNotMatch(styles, /\.composer:focus-within\s*\{[^}]*0 0 0 3px color-mix\(in srgb,\s*var\(--accent\)/su);
   assert.doesNotMatch(styles, /\.composer textarea:focus-visible\s*\{[^}]*outline:\s*2px/su);
   assert.match(styles, /\.message-editor-shell\.is-expanded textarea:focus\s*\{[^}]*box-shadow:\s*none;/su);
@@ -4232,11 +4257,12 @@ test('chat surfaces use soft elevation and preserve asymmetric message corners',
   assert.match(styles, /\.message-card\.assistant\s*\{[^}]*border-top-left-radius:\s*4px;/su);
   assert.match(styles, /\.message-card\.user\s*\{[^}]*border-top-right-radius:\s*4px;/su);
   assert.match(styles, /\.message-card \.message-text,\s*\.message-card \.markdown-body\s*\{[^}]*line-height:\s*1\.6;/su);
-  assert.match(styles, /\.composer\s*\{[^}]*border:\s*1px solid transparent;/su);
+  assert.match(styles, /\.composer\s*\{[^}]*border:\s*1px solid var\(--border-strong\);/su);
   assert.match(styles, /\.composer\.ring-theme\s*\{[^}]*box-shadow:\s*0 0 0 1px color-mix\(in srgb,\s*var\(--border\) 52%,\s*transparent\)/su);
   assert.match(styles, /\.message-card\.user\s*\{[^}]*background:\s*var\(--bg-user-shared\);/su);
   assert.match(styles, /\.message-card\.user\s*\{[^}]*color:\s*var\(--text-user\);/su);
-  assert.match(styles, /\.composer\s*\{[^}]*background:\s*var\(--bg-user-shared\);/su);
+  assert.match(styles, /\.composer\s*\{[^}]*background:\s*var\(--panel\);/su);
+  assert.match(styles, /\.composer:focus-within\s*\{[^}]*border-color:\s*var\(--focus\);/su);
   assert.match(styles, /\.composer textarea\s*\{[^}]*font-size:\s*16px;/su);
   assert.match(styles, /\.composer textarea\s*\{[^}]*line-height:\s*1\.6;/su);
   assert.match(styles, /\.composer\s*\{[^}]*border-radius:\s*32px;/su);
@@ -4651,6 +4677,14 @@ test('session settings drawer closes when tapping outside the drawer', async () 
     },
   });
 
+  assert.equal(api.state.settingsOpen, true);
+  assert.equal(api.context.__appRenderCount, renderCountBeforeInsideTap);
+  // A retry can synchronously replace its own button before the click bubbles
+  // to document. The original event path still belongs to the drawer.
+  api.handleSessionSettingsOutsideClick({
+    target: { closest: () => null },
+    composedPath: () => [{ matches: () => false }, { matches: selector => selector.includes('.settings-drawer') }, {}],
+  });
   assert.equal(api.state.settingsOpen, true);
   assert.equal(api.context.__appRenderCount, renderCountBeforeInsideTap);
   const renderCountAfterInsideTap = api.context.__appRenderCount;
@@ -5504,6 +5538,129 @@ test('turn interrupt timeout failures are removed from events and hydrated histo
   assert.equal(hydrated.length, 0);
 });
 
+test('stop requests are single-flight through navigation and obsolete success leaves the reopened turn alone', async () => {
+  const requests = [];
+  const { api } = await loadAppHarness({
+    fetch: (path, options) => new Promise(resolve => requests.push({ path, options, resolve })),
+  });
+  api.state.authSession = { id: 'stop-auth', principal: { mode: 'single', isAdmin: true } };
+  api.state.token = 'stop-token';
+  api.state.sessionId = 'session_stop';
+  api.state.currentSession = { id: 'session_stop' };
+  api.state.pendingTurn = true;
+  api.state.turnId = 'turn stop';
+  const stopped = api.onStopTurn();
+  await api.onStopTurn();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].path, '/api/turns/turn%20stop/interrupt');
+  assert.equal(requests[0].options.method, 'POST');
+  assert.match(api.renderChat().innerHTML, /id="visible-stop-button"[^>]*disabled[^>]*aria-busy="true"/u);
+  assert.match(api.renderStopTurnSettingsControl(), /id="stop-button"[^>]*disabled[^>]*aria-busy="true"/u);
+
+  api.cancelSessionOpen();
+  api.state.sessionId = 'another_session';
+  api.state.currentSession = { id: 'another_session' };
+  api.state.turnId = 'another_turn';
+  const second = api.onStopTurn();
+  assert.equal(requests.length, 2, 'the newly selected turn can still be stopped');
+  assert.equal(requests[1].path, '/api/turns/another_turn/interrupt');
+  requests[1].resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
+  await second;
+  assert.equal(api.state.status, 'Interrupt requested');
+
+  api.cancelSessionOpen();
+  api.state.sessionId = 'session_stop';
+  api.state.currentSession = { id: 'session_stop' };
+  api.state.turnId = 'turn stop';
+  api.state.status = 'Turn running';
+  api.state.error = 'The reopened view has its own feedback.';
+  await api.onStopTurn();
+  assert.equal(requests.length, 2, 'reopening the same turn does not repeat a pending stop');
+  requests[0].resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
+  await stopped;
+  assert.equal(api.state.status, 'Turn running');
+  assert.equal(api.state.error, 'The reopened view has its own feedback.');
+  assert.doesNotMatch(api.renderChat().innerHTML, /id="visible-stop-button"[^>]*disabled/u);
+});
+
+test('late stop failures leave replacement sessions, turns and authentication alone', async () => {
+  for (const changed of ['session', 'turn', 'terminal', 'principal', 'auth']) {
+    let settle;
+    const { api } = await loadAppHarness({ fetch: () => new Promise(resolve => { settle = resolve; }) });
+    api.state.authSession = { id: 'old-auth', principal: { mode: 'single', isAdmin: true } };
+    api.state.token = 'old-token';
+    api.state.sessionId = 'old-session';
+    api.state.currentSession = { id: 'old-session' };
+    api.state.pendingTurn = true;
+    api.state.turnId = 'old-turn';
+    const stopped = api.onStopTurn();
+    if (changed === 'session') {
+      api.cancelSessionOpen();
+      api.state.sessionId = 'other-session';
+      api.state.currentSession = { id: 'other-session' };
+    } else if (changed === 'turn') api.state.turnId = 'next-turn';
+    else if (changed === 'terminal') api.state.pendingTurn = false;
+    else if (changed === 'principal') api.state.authSession = { id: 'old-auth', principal: { mode: 'multi', userId: 'another-user' } };
+    else {
+      api.setLoggedOut();
+      api.state.authSession = { id: 'new-auth', principal: { mode: 'single', isAdmin: true } };
+      api.state.token = 'new-token';
+      api.state.sessionId = 'old-session';
+      api.state.currentSession = { id: 'old-session' };
+      api.state.pendingTurn = true;
+      api.state.turnId = 'old-turn';
+    }
+    api.state.status = 'Current feedback';
+    api.state.error = 'Current error';
+    const auth = api.state.authSession;
+    settle({ ok: false, status: ['auth', 'principal'].includes(changed) ? 401 : 503, json: async () => ({ message: 'Stale stop failure' }) });
+    await stopped;
+    assert.equal(api.state.status, 'Current feedback', changed);
+    assert.equal(api.state.error, 'Current error', changed);
+    assert.equal(api.state.authSession, auth, changed);
+    assert.doesNotMatch(api.renderComposerStatus(), /HTTP 503/u, changed);
+  }
+});
+
+test('a timed-out stop allows explicit retry, without repeating the request or clearing newer feedback', async () => {
+  const timers = new Map();
+  let nextTimer = 0;
+  const requests = [];
+  const { api } = await loadAppHarness({
+    setTimeout: (callback, delay) => { const id = ++nextTimer; timers.set(id, { callback, delay }); return id; },
+    clearTimeout: id => timers.delete(id),
+    fetch: (path, options) => new Promise(resolve => requests.push({ path, options, resolve })),
+  });
+  api.state.authSession = { id: 'retry-auth', principal: { mode: 'single', isAdmin: true } };
+  api.state.token = 'retry-token';
+  api.state.sessionId = 'retry-session';
+  api.state.currentSession = { id: 'retry-session' };
+  api.state.pendingTurn = true;
+  api.state.turnId = 'retry-turn';
+  const stopped = api.onStopTurn();
+  const deadline = [...timers.values()].find(timer => timer.delay === 30_000);
+  assert.ok(deadline);
+  deadline.callback();
+  await stopped;
+  assert.equal(requests[0].options.signal.aborted, true);
+  assert.equal(api.state.status, 'Request failed');
+  assert.match(api.state.error, /Request timed out/u);
+  assert.equal(requests.length, 1);
+
+  const retry = api.onStopTurn();
+  assert.equal(requests.length, 2);
+  requests[1].resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
+  await retry;
+  assert.equal(api.state.status, 'Interrupt requested');
+  assert.equal(api.state.error, '');
+
+  const later = api.onStopTurn();
+  api.state.error = 'Newer feedback from another action';
+  requests[2].resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
+  await later;
+  assert.equal(api.state.error, 'Newer feedback from another action');
+});
+
 test('composer renders handled goal slash command results and streams their managed turn', async () => {
   const fetchCalls = [];
   const { api } = await loadAppHarness({
@@ -5720,37 +5877,20 @@ test('composer renders handled help slash command results inline', async () => {
   assert.doesNotMatch(html, /data-session-file-path|\.codex-web\/reports/u);
 });
 
-test('settings drawer exposes runtime reload and posts to the runtime endpoint', async () => {
-  const app = await readFile(appUrl, 'utf8');
-  const settings = await readFile(new URL('../public/settings-ui.js', import.meta.url), 'utf8');
-  const fetchCalls = [];
-  const { api } = await loadAppHarness({
-    fetch: async (path, options = {}) => {
-      fetchCalls.push({ path, options });
-      if (path === '/api/runtime/reload') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ ok: true, mcpServersReloaded: true }),
-        };
-      }
-      throw new Error(`unexpected fetch ${path}`);
-    },
-  });
-
+test('MCP reload stays in the owned lazy runtime settings panel', async () => {
+  const [app, settings, runtime] = await Promise.all([
+    readFile(appUrl, 'utf8'),
+    readFile(appSettingsViewUrl, 'utf8'),
+    readFile(new URL('../public/runtime-settings.js', import.meta.url), 'utf8'),
+  ]);
   assert.match(settings, /id="runtime-reload-button"/u);
-  assert.match(app, /function reloadRuntime\(\)/u);
-  assert.match(app, /apiFetch\('\/api\/runtime\/reload',\s*\{\s*method:\s*'POST'\s*\}\)/su);
-
-  api.state.token = 'token';
-
-  await api.reloadRuntime();
-
-  assert.equal(fetchCalls.length, 1);
-  assert.equal(fetchCalls[0]?.path, '/api/runtime/reload');
-  assert.equal(fetchCalls[0]?.options.method, 'POST');
-  assert.equal(api.state.status, 'Runtime reloaded');
-  assert.equal(api.state.statusTone, 'success');
+  assert.match(settings, /id="runtime-reload-status"/u);
+  assert.match(app, /globalName: 'CodexWebRuntimeSettings'/u);
+  assert.doesNotMatch(app, /function reloadRuntime\(/u);
+  assert.match(runtime, /apiFetch\('\/api\/runtime\/reload'/u);
+  assert.doesNotMatch(runtime, /state\.(?:error|status|statusTone)\s*=/u);
+  // Actual POST, deadline, stale ownership and retry behavior are covered in
+  // runtime_settings.test.ts and browser/runtime-settings.spec.js.
 });
 
 test('settings drawer opens as a scrollable card panel without changing chat scroll geometry', async () => {
@@ -5784,23 +5924,24 @@ test('chat settings drawer no longer exposes activity detail controls', async ()
 });
 
 test('app settings page exposes message font size controls scoped to chat messages', async () => {
-  const [app, uiKit, styles] = await Promise.all([
+  const [app, settings, styles, settingsStyles] = await Promise.all([
     readFile(appUrl, 'utf8'),
-    readFile(uiKitUrl, 'utf8'),
+    readFile(appSettingsViewUrl, 'utf8'),
     readFile(stylesUrl, 'utf8'),
+    readFile(settingsStylesUrl, 'utf8'),
   ]);
 
   assert.match(app, /const MESSAGE_FONT_SIZE_KEY = 'codexWebMessageFontSize';/u);
-  assert.match(app, /function renderAppearanceSettingsSection\(\)[\s\S]*UI\.renderAppearanceSettings/u);
-  assert.match(uiKit, /class="toggle message-size-toggle"/u);
-  assert.match(uiKit, /function renderAppearanceSettings\([\s\S]*data-message-font-size="small"[\s\S]*data-message-font-size="medium"[\s\S]*data-message-font-size="large"/u);
-  assert.doesNotMatch(app, /function renderSettingsDrawer\(\)[\s\S]*data-message-font-size="small"/u);
-  assert.match(app, /for \(const button of document\.querySelectorAll\('\[data-message-font-size\]'\)\)/u);
+  assert.match(settings, /function renderAppSettingsSections\(\)[\s\S]*renderAppearanceSettings/u);
+  assert.match(settings, /class="toggle message-size-toggle"/u);
+  assert.match(settings, /function renderAppearanceSettings\([\s\S]*data-message-font-size="small"[\s\S]*data-message-font-size="medium"[\s\S]*data-message-font-size="large"/u);
+  assert.doesNotMatch(app, /data-message-font-size="small"/u);
+  assert.match(settings, /for \(const button of document\.querySelectorAll\('\[data-message-font-size\]'\)\)/u);
   assert.match(styles, /\.message-card \.message-text,\s*\.message-card \.markdown-body\s*\{[^}]*font-size:\s*var\(--message-font-size\);/su);
   assert.match(styles, /\.message-card \.message-text,\s*\.message-card \.markdown-body\s*\{[^}]*line-height:\s*1\.6;/su);
   assert.match(styles, /\.message-card \.markdown-body h1,\s*\.message-card \.markdown-body h2,\s*\.message-card \.markdown-body h3\s*\{[^}]*font-size:\s*var\(--message-heading-font-size\);/su);
   assert.doesNotMatch(styles, /\.session-file-document\s*\{[^}]*font-size:\s*var\(--message-font-size\);/su);
-  assert.match(styles, /\.message-size-toggle\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\);/su);
+  assert.match(settingsStyles, /\.message-size-toggle\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\);/su);
 });
 
 test('message font size loads from storage and applies root variables', async () => {
@@ -5891,7 +6032,7 @@ test('prompt focus refreshes textarea layout before input changes', async () => 
 });
 
 test('chat and session list use separate scroll containers', async () => {
-  const styles = await readFile(stylesUrl, 'utf8');
+  const [styles, settingsStyles] = await Promise.all([stylesUrl, settingsStylesUrl].map(url => readFile(url, 'utf8')));
 
   assert.match(styles, /html,\s*body\s*\{[^}]*overflow:\s*hidden;/su);
   assert.match(styles, /#app\s*\{[^}]*height:\s*100dvh;[^}]*overflow:\s*hidden;/su);
@@ -5899,8 +6040,10 @@ test('chat and session list use separate scroll containers', async () => {
   assert.match(styles, /\.screen\s*\{[^}]*min-height:\s*0;[^}]*overflow:\s*hidden;/su);
   assert.match(styles, /\.timeline\s*\{[^}]*overflow-y:\s*auto;/su);
   assert.match(styles, /\.timeline\s*\{[^}]*overscroll-behavior:\s*contain;/su);
-  assert.match(styles, /\.session-list,\s*\.new-session-page,\s*\.app-settings-page\s*\{[^}]*overflow-y:\s*auto;/su);
-  assert.match(styles, /\.session-list,\s*\.new-session-page,\s*\.app-settings-page\s*\{[^}]*overscroll-behavior:\s*contain;/su);
+  assert.match(styles, /\.session-list,\s*\.new-session-page\s*\{[^}]*overflow-y:\s*auto;/su);
+  assert.match(styles, /\.session-list,\s*\.new-session-page\s*\{[^}]*overscroll-behavior:\s*contain;/su);
+  assert.match(settingsStyles, /\.app-settings-page\s*\{[^}]*overflow-y:\s*auto;/su);
+  assert.match(settingsStyles, /\.app-settings-page\s*\{[^}]*overscroll-behavior:\s*contain;/su);
 });
 
 test('session file viewer uses its own scroll container instead of the outer document', async () => {
@@ -6184,7 +6327,7 @@ test('batch output refreshes work details and status without replacing message h
   assert.equal(timelineWrites, 0, 'hidden batch changes must not rebuild any history rows');
   assert.equal(timeline.scrollTop, 200, 'reading position remains unchanged');
   assert.equal(api.state.batches.get('command').summary.output, 'line\n'.repeat(20));
-  assert.equal(detailWrites, 20, 'open activity details still refresh');
+  assert.equal(detailWrites, 0, 'hidden output does not replace the work list markup');
   assert.match(`${feedbackText.nodeValue}${feedbackTiming.textContent}`, /Last work activity/u);
 });
 
@@ -6208,10 +6351,511 @@ test('streaming assistant deltas update the existing message card in place', asy
   timeline.querySelector = (selector) => selector === '[data-timeline-id="reply"]' ? original : null;
   timeline.querySelectorAll = (selector) => selector === '[data-timeline-id]' ? [original] : [];
   context.document.createElement = (tag) => tag === 'template' ? { content: {} } : { className: '', innerHTML: '' };
-  api.state.timeline[0].text = 'first second';
+  api.replaceTimelineEntry(0, { ...api.state.timeline[0], text: 'first second' });
   assert.equal(api.refreshChatDynamicUi({ dirtyEntryIds: ['reply'] }), true);
   assert.equal(timeline.querySelector('[data-timeline-id="reply"]'), original);
   assert.equal(textNode.textContent, 'first second');
+});
+
+test('visible timeline selection reads only its window after indexing a long mixed history', async () => {
+  const { api } = await loadAppHarness();
+  let inspectedKinds = 0;
+  const source = Array.from({ length: 2_400 }, (_, index) => ({
+    id: `row_${index}`,
+    get kind() { inspectedKinds++; return index % 3 === 0 ? 'work' : 'message'; },
+    role: 'user',
+    text: index % 3 === 1 ? ' ' : `Message ${index}`,
+    ...(index === 1 ? { attachments: [{ localPath: '/repo/only.txt' }] } : {}),
+  }));
+  const expected = [...source.keys()].filter(index => index === 1 || index % 3 === 2);
+  api.state.timeline = source;
+  assert.deepEqual(Array.from(api.visibleTimelineItems(), item => item.id), expected.slice(-80).map(index => `row_${index}`));
+  inspectedKinds = 0;
+  for (const end of [80, 380, 640, null, null]) {
+    api.state.timelineWindowEnd = end;
+    const position = end ?? expected.length;
+    const items = api.visibleTimelineItems();
+    assert.deepEqual(Array.from(items, item => item.id), expected.slice(position - 80, position).map(index => `row_${index}`));
+    assert.equal(api.visibleTimelineItems(), items, 'an unchanged window should reuse the same selection');
+  }
+  assert.equal(inspectedKinds, 0, 'window selection should not filter history a second time');
+
+  api.state.timelineWindowEnd = 80;
+  api.replaceTimelineEntry(1, { ...source[1], attachments: [] });
+  assert.equal(api.visibleTimelineItems()[0].id, 'row_2', 'removing the attachment also removes the blank row');
+  api.replaceTimelineEntry(1, { ...source[1], text: 'New text' });
+  assert.equal(api.visibleTimelineItems()[0].id, 'row_1', 'the same entry becomes visible when its text changes');
+});
+
+test('legacy cache suffix matching reads each message at most once without composing bodies', async () => {
+  const { api } = await loadAppHarness();
+  let reads = 0;
+  const history = Array.from({ length: 600 }, (_, index) => ({
+    id: `cache_${index}`, kind: 'message', role: index % 2 === 0 ? 'user' : 'assistant',
+    get text() { reads++; return `message\nassistant: ${index}`; },
+  }));
+  const cached = history.slice(-80).map(item => ({ ...item }));
+  reads = 0;
+  assert.equal(api.visibleStartIndexForTimeline(history, cached), 520);
+  assert.equal(reads, 80);
+  cached[0].text = cached[0].text.replace('520', 'wrong');
+  reads = 0;
+  assert.equal(api.visibleStartIndexForTimeline(history, cached), 596);
+  assert.equal(reads, 80);
+});
+
+test('streaming a canonical position reuses the ordered message array and indexes only changed rows', async () => {
+  const { api } = await loadAppHarness();
+  api.state.currentSession = { id: 'session_indexed_stream' };
+  const turnId = 'turn_indexed_stream';
+  let inspectedKinds = 0;
+  api.state.timeline = Array.from({ length: 1_200 }, (_, index) => ({
+    id: `row_${index}`,
+    get kind() { inspectedKinds++; return 'message'; },
+    role: 'user',
+    text: `Prior message ${index}`,
+    ...(index === 1_199 ? { timeline: { id: 'row_1199', generation: 'generation', position: 1_200, version: 1 } } : {}),
+  }));
+  const publish = (version, final = false, position = 1_201) => api.applyTurnEvent({
+    type: final ? 'assistant.final' : 'assistant.delta', turnId, itemId: 'reply',
+    eventType: final ? 'completed' : 'delta',
+    text: final ? '**Final answer**' : `Part ${version}`,
+    timeline: { id: 'tl_reply', generation: 'generation', position, version, aliases: [] },
+    timelineCheckpoint: { generation: 'generation', revision: version },
+  }, null, { deferPresentation: true });
+  publish(1);
+  const ordered = api.state.timeline;
+  api.visibleTimelineItems();
+  for (let version = 2; version <= 5; version++) {
+    publish(version, version === 5);
+    assert.equal(api.state.timeline, ordered);
+    inspectedKinds = 0;
+    assert.equal(api.visibleTimelineItems().at(-1).text, version === 5 ? '**Final answer**' : `Part ${version}`);
+    assert.equal(inspectedKinds, 0, 'selecting a window after a canonical edit should not revisit historical rows');
+  }
+  assert.match(api.renderTimeline(), /<strong>Final answer<\/strong>/u);
+  publish(6, true, 1_199);
+  assert.deepEqual(Array.from(api.visibleTimelineItems().slice(-2), item => item.id), ['tl_reply', 'row_1199']);
+});
+
+test('canonical session navigation retains a bounded, refetchable history and detaches live output from a deep view', async () => {
+  const session = { id: 'bounded_history', cwd: '/repo' };
+  let generation = 'first';
+  let revision = 1;
+  const history = Array.from({ length: 451 }, (_, index) => ({ id: `history_${index}`,
+    kind: 'message', role: index % 2 ? 'user' : 'assistant', label: index % 2 ? 'You' : 'Assistant',
+    text: `History ${index}`, turnId: `turn_${index >> 1}`,
+  }));
+  const fetched = new Set();
+  const checkpoint = () => ({ generation, revision });
+  const { api } = await loadAppHarness({ fetch: async (path) => {
+    const url = new URL(path, 'http://fixture');
+    const payload = { session: { ...session, timelineCheckpoint: checkpoint() } };
+    if (url.pathname.endsWith('/status')) return { ok: true, status: 200, json: async () => payload };
+    if (url.pathname.endsWith('/timeline')) {
+      const rows = history.map((item, index) => ({ ...item, timeline: {
+        id: item.id, generation, revision, version: 1, position: index + 1, aliases: [`native_${item.id}`],
+      } }));
+      const page = paginateSessionTimeline(rows, url, items => { for (const item of items) fetched.add(item.id); return items; }, {
+        sessionId: session.id, scope: 'single:workspace', checkpoint: checkpoint(),
+      });
+      return { ok: true, status: 200, json: async () => ({ ...payload, ...page }) };
+    }
+    throw new Error(`unexpected fetch ${path}`);
+  } });
+  api.state.token = 'token';
+  api.state.authSession = { id: 'auth', principal: { mode: 'single', isAdmin: true } };
+  api.state.sessions = [session];
+  await api.selectSession(session.id);
+  assert.equal(api.visibleTimelineItems().at(-1).id, 'history_450');
+  assert.equal(api.visibleTimelineItems().at(-1), api.state.sessionHistoryItems.at(-1));
+  assert.equal(api.state.currentSession.timeline, api.state.sessionHistoryItems);
+  while (api.state.currentSession.timelineNextBefore != null) {
+    assert.equal(await api.loadOlderSessionTimelinePage('before'), true);
+    assert.ok(api.state.sessionHistoryItems.length <= 300);
+  }
+  assert.equal(fetched.size, 451);
+  assert.equal(api.state.sessionHistoryItems[0].id, 'history_0');
+  assert.equal(api.state.currentSession.timelineHasNewer, true);
+  const retained = api.state.sessionHistoryItems;
+  api.handleCommandResult({ session: { ...session, timeline: [...history, {
+    id: 'saved_command', kind: 'message', role: 'system', label: '/help', text: 'Stored command result',
+  }] }, command: { name: 'help', message: 'Stored command result' } });
+  assert.equal(api.state.currentSession.timeline, retained, 'a full command response must not replace the verified reading window');
+  assert.equal(api.visibleTimelineItems().some(item => item.id === 'saved_command'), false);
+  const oldWindow = api.visibleTimelineItems();
+  const live = { id: 'latest_live', kind: 'message', role: 'assistant', label: 'Assistant',
+    text: 'New output remains separate', turnId: 'active_turn' };
+  api.state.turnId = live.turnId;
+  api.state.pendingTurn = true;
+  history.push(live);
+  revision++;
+  api.applyTurnEvent({ type: 'assistant.delta', eventType: 'delta', turnId: live.turnId, itemId: live.id, text: live.text,
+    timeline: { ...checkpoint(), id: live.id, position: history.length, version: 1, aliases: [] }, timelineCheckpoint: checkpoint(),
+  }, null, { deferPresentation: true });
+  assert.equal(api.visibleTimelineItems(), oldWindow);
+  assert.equal(api.state.timeline.at(-1).id, live.id);
+  assert.ok(api.state.timeline.length < 3, 'detached live storage does not retain evicted authority');
+  while (api.state.currentSession.timelineNextAfter != null) {
+    assert.equal(await api.loadOlderSessionTimelinePage('after'), true);
+    assert.ok(api.state.sessionHistoryItems.length <= 300);
+  }
+  assert.equal(api.visibleTimelineItems().at(-1).id, live.id);
+  const lastWindow = api.state.sessionHistoryItems;
+  generation = 'second';
+  assert.equal(await api.loadOlderSessionTimelinePage('before'), false);
+  assert.equal(api.state.sessionHistoryItems, lastWindow);
+  assert.match(api.state.sessionHistoryError, /return to latest/u);
+  await api.jumpToLatestTimeline();
+  assert.equal(api.state.sessionHistoryError, '');
+  assert.equal(api.state.sessionHistoryItems.at(-1).timeline.generation, 'second');
+  assert.equal(api.visibleTimelineItems().at(-1).id, live.id);
+});
+
+test('a deep history send keeps its accepted receipt and next draft through switching and reload without resending', async () => {
+  const session = { id: 'deep_send', cwd: '/repo', projectId: 'project_receipts', canViewWorkDetails: true };
+  const other = { id: 'other_send', cwd: '/other', projectId: session.projectId };
+  const principal = { mode: 'multi', userId: 'receipt_owner', isAdmin: false };
+  const checkpoint = { generation: 'deep-send', revision: 1 };
+  const rows = Array.from({ length: 360 }, (_, index) => {
+    const id = `saved_${index}`;
+    return { id, kind: 'message', role: index % 2 ? 'assistant' : 'user', meta: index % 2 ? 'final' : 'history', text: `Saved message ${index}`,
+      timeline: { ...checkpoint, id, position: index + 1, version: 1, aliases: [] },
+    };
+  });
+  let submissionId = '';
+  const clientMessageId = 'accepted_deep_prompt';
+  const text = 'Deep history message ' + 'full instruction '.repeat(850) + 'kept ending';
+  let submissions = 0, receiptReads = 0;
+  const fetch = async (path, options) => {
+    const url = new URL(path, 'http://fixture');
+    const target = url.pathname.includes(other.id) ? other : session;
+    if (url.pathname.endsWith('/turns') && options.method === 'POST') {
+      submissions++;
+      submissionId = JSON.parse(options.body).submissionId;
+      return { ok: true, status: 200, json: async () => ({
+        submission: { id: submissionId, status: 'submitted', sessionId: session.id, turnId: 'accepted_deep_turn', clientMessageId },
+        session: { ...session },
+      }) };
+    }
+    if (url.pathname.startsWith('/api/session-submissions/')) receiptReads++;
+    if (url.pathname.endsWith('/events')) return { ok: true, status: 200, body: new ReadableStream() };
+    if (url.pathname.endsWith('/status')) return { ok: true, status: 200, json: async () => ({ session: target }) };
+    if (url.pathname.endsWith('/timeline')) {
+      const page = paginateSessionTimeline(target === session ? rows : [], url, items => items, {
+        sessionId: target.id, scope: session.canViewWorkDetails ? 'receipt_owner:workspace' : 'receipt_owner:workspace_summary', checkpoint,
+      });
+      return { ok: true, status: 200, json: async () => ({ session: target, ...page }) };
+    }
+    return { ok: true, status: 204 };
+  };
+  const first = await loadAppHarness({ fetch });
+  const initialize = ({ api }) => {
+    api.state.token = 'token';
+    api.state.authSession = { id: 'auth', principal };
+    api.state.projectsLoaded = true;
+    api.state.projects = [{ id: session.projectId, cwd: '/repo', canViewWorkDetails: session.canViewWorkDetails }];
+    api.state.sessions = [{ ...session }, { ...other }];
+    return api;
+  };
+  const api = initialize(first);
+  await api.selectSession(session.id);
+  for (let step = 0; step < 6; step++) assert.equal(await api.loadOlderSessionTimelinePage('before'), true);
+  assert.equal(api.state.currentSession.timelineHasNewer, true);
+  api.state.prompt = text;
+  await api.onComposerSubmit({ preventDefault() {} });
+  const key = api.submissionOutboxEntryStorageKey(submissionId);
+  assert.ok(first.storage.has(key), 'acceptance must remain durable until the corresponding history row is persisted');
+  const { entry: saved } = JSON.parse(first.storage.get(key)!);
+  assert.equal(saved.status, 'submitted');
+  assert.equal(saved.acceptedReceipt.clientMessageId, clientMessageId);
+  assert.equal(saved.text, text);
+  assert.equal(api.state.currentSession.timelineHasNewer, true);
+  assert.equal(api.visibleTimelineItems().some(item => item.text === text), false);
+  session.canViewWorkDetails = false;
+  api.state.currentSession.canViewWorkDetails = false;
+  api.state.projects[0].canViewWorkDetails = false;
+  api.enforceCurrentWorkDetailsAccess();
+  assert.equal(api.state.timeline.some(item => item.clientMessageId === clientMessageId), false);
+  assert.ok(first.storage.has(key), 'permission sanitization must preserve the owner’s durable receipt');
+  api.state.prompt = 'Second unsent draft';
+  await api.selectSession(other.id);
+
+  const reloaded = initialize(await loadAppHarness({ fetch, storage: first.storage }));
+  await reloaded.selectSession(session.id);
+  assert.equal(reloaded.state.prompt, 'Second unsent draft');
+  assert.equal(reloaded.visibleTimelineItems().filter(item => item.clientMessageId === clientMessageId).length, 1);
+  assert.equal(reloaded.visibleTimelineItems().find(item => item.clientMessageId === clientMessageId)?.text, text);
+  await reloaded.drainSubmissionOutbox({ force: true });
+  assert.equal(await reloaded.retrySubmission(submissionId), null);
+  assert.equal(reloaded.cancelSubmission(submissionId), false);
+  assert.equal(submissions, 1);
+  assert.equal(receiptReads, 0);
+
+  checkpoint.revision++;
+  rows.push({ id: clientMessageId, kind: 'message', role: 'user', meta: 'history', text, timeline: {
+    ...checkpoint, id: clientMessageId, position: rows.length + 1, version: 1, aliases: [clientMessageId],
+  } });
+  await reloaded.refreshCurrentSessionMetadata({ hydrateTimeline: true, latest: true });
+  assert.equal(reloaded.visibleTimelineItems().filter(item => item.id === clientMessageId || item.clientMessageId === clientMessageId).length, 1);
+  await reloaded.selectSession(other.id);
+  assert.equal(first.storage.has(key), false, 'the canonical cache has taken over the acknowledged receipt');
+});
+
+test('late session-open status keeps both cursors and the checkpoint of a paged history window', async () => {
+  const session = { id: 'opening_history', cwd: '/repo' };
+  const opening = { generation: 'opening', revision: 1 };
+  const paged = { ...opening, revision: 2 };
+  const rows = Array.from({ length: 465 }, (_, index) => {
+    const id = `opening_${index}`;
+    return { id, kind: 'message', role: index % 2 ? 'assistant' : 'user', text: `Page message ${index}`,
+      timeline: { id, generation: opening.generation, position: index + 1, version: 1, aliases: [] } };
+  });
+  let releaseStatus;
+  const status = new Promise(resolve => { releaseStatus = resolve; });
+  const reads = [];
+  const { api } = await loadAppHarness({ fetch: async path => {
+    const url = new URL(path, 'http://fixture');
+    if (url.pathname.endsWith('/status')) return status;
+    assert.equal(url.pathname, `/api/sessions/${session.id}/timeline`);
+    reads.push(url);
+    const checkpoint = url.searchParams.has('before') || url.searchParams.has('after') ? paged : opening;
+    return { ok: true, status: 200, json: async () => ({
+      session,
+      ...paginateSessionTimeline(rows, url, items => items, { sessionId: session.id, scope: 'single:workspace', checkpoint }),
+    }) };
+  } });
+  api.state.token = 'token';
+  api.state.authSession = { id: 'auth', principal: { mode: 'single', isAdmin: true } };
+  api.state.sessions = [session];
+  const selecting = api.selectSession(session.id);
+  await flushMicrotasks();
+  assert.equal(api.state.sessionStatusPending, true);
+  assert.equal(api.state.sessionHistoryPending, false);
+  assert.equal(api.state.sessionHistoryItems.at(-1).id, 'opening_464');
+  const openingBefore = api.state.currentSession.timelineNextBefore;
+
+  for (let page = 0; page < 6; page++) assert.equal(await api.loadOlderSessionTimelinePage('before'), true);
+  const retained = api.state.sessionHistoryItems;
+  const { timelineNextBefore, timelineNextAfter } = api.state.currentSession;
+  assert.match(timelineNextBefore, /^tl1\./u);
+  assert.match(timelineNextAfter, /^tl1\./u);
+  assert.notEqual(timelineNextBefore, openingBefore);
+  assert.deepEqual(api.state.currentSession.timelineCheckpoint, paged);
+
+  releaseStatus({ ok: true, status: 200, json: async () => ({
+    session: { ...session, title: 'Status response applied', timelineCheckpoint: opening },
+  }) });
+  await selecting;
+  assert.equal(api.state.sessionStatusPending, false);
+  assert.equal(api.state.currentSession.title, 'Status response applied');
+  assert.equal(api.state.currentSession.timeline, retained);
+  assert.equal(api.state.currentSession.timelineNextBefore, timelineNextBefore);
+  assert.equal(api.state.currentSession.timelineNextAfter, timelineNextAfter);
+  assert.equal(api.state.currentSession.timelineHasNewer, true);
+  assert.deepEqual(api.state.currentSession.timelineCheckpoint, paged);
+
+  assert.equal(await api.loadOlderSessionTimelinePage('after'), true);
+  assert.equal(reads.at(-1).searchParams.get('after'), timelineNextAfter);
+  assert.equal(api.state.currentSession.timelineNextAfter, null);
+  assert.equal(api.state.sessionHistoryItems.at(-1).id, 'opening_464');
+  const before = api.state.currentSession.timelineNextBefore;
+  assert.equal(await api.loadOlderSessionTimelinePage('before'), true);
+  assert.equal(reads.at(-1).searchParams.get('before'), before);
+  assert.equal(api.state.currentSession.timelineNextAfter, timelineNextAfter);
+});
+
+test('trimmed canonical history restores offline and reestablishes both contiguous paging edges', async () => {
+  const summary = { id: 'cached_deep_window', cwd: '/repo' };
+  const checkpoint = { generation: 'cached_generation', revision: 1 };
+  const principal = { mode: 'single', isAdmin: true };
+  const rows = Array.from({ length: 450 }, (_, index) => ({
+    id: `cached_row_${index}`, kind: 'message', role: 'assistant', text: `Cached row ${index}`,
+    timeline: { ...checkpoint, id: `cached_row_${index}`, position: index + 1, version: 1, aliases: [] },
+  }));
+  const reads: URL[] = [];
+  let offline = false;
+  const fetch = async (path: string) => {
+    const url = new URL(path, 'http://fixture');
+    const session = { ...summary, timelineCheckpoint: checkpoint };
+    if (url.pathname.endsWith('/timeline')) {
+      reads.push(url);
+      if (offline) throw new TypeError('Fixture offline');
+      const page = paginateSessionTimeline(rows, url, items => items, { sessionId: summary.id, scope: 'single:workspace', checkpoint });
+      return { ok: true, status: 200, json: async () => ({ ...page, session }) };
+    }
+    if (url.pathname.endsWith('/status')) return { ok: true, status: 200, json: async () => ({ session }) };
+    return { ok: true, status: 204 };
+  };
+  const { api, storage } = await loadAppHarness({ fetch });
+  api.state.token = 'token';
+  api.state.authSession = { id: 'auth', principal };
+  api.state.sessions = [{ ...summary }];
+  await api.selectSession(summary.id);
+  for (let index = 0; index < 6; index++) assert.equal(await api.loadOlderSessionTimelinePage('before'), true);
+  assert.equal(api.state.sessionHistoryItems.length, 300);
+  assert.equal(api.state.sessionHistoryItems[0].id, 'cached_row_100');
+  assert.ok(api.state.currentSession.timelineNextBefore);
+  assert.ok(api.state.currentSession.timelineNextAfter);
+  const middle = storage.get('codexWebTimelineCache')!;
+  const entry = JSON.parse(middle).entries[0];
+  assert.equal(entry.history.length, 80);
+  assert.equal(entry.history[0].id, 'cached_row_320');
+  assert.equal(entry.historyTrimmed, true);
+  assert.equal(entry.nextBefore, null);
+  assert.equal(entry.nextAfter, null);
+
+  while (api.state.currentSession.timelineNextBefore != null) assert.equal(await api.loadOlderSessionTimelinePage(), true);
+  assert.equal(api.state.sessionHistoryItems[0].id, 'cached_row_0');
+  const olderFormat = JSON.parse(storage.get('codexWebTimelineCache')!);
+  delete olderFormat.entries[0].historyTrimmed;
+  olderFormat.entries[0].nextAfter = api.state.currentSession.timelineNextAfter;
+
+  for (const [stored, direction] of [[middle, 'before'], [JSON.stringify(olderFormat), 'after']] as const) {
+    const { api: restored } = await loadAppHarness({ fetch, storage: { codexWebToken: 'token', codexWebTimelineCache: stored } });
+    restored.state.authSession = { id: 'auth', principal };
+    restored.state.sessionId = summary.id;
+    restored.state.currentSession = { ...summary };
+    restored.state.view = 'chat';
+    restored.restoreTimelineForSession(restored.state.currentSession);
+    assert.equal(restored.state.currentSession.timelineHistoryTrimmed, true);
+    const saved = restored.state.sessionHistoryItems;
+    assert.equal(saved.length, 80);
+    offline = true;
+    assert.equal(await restored.loadOlderSessionTimelinePage(direction), false);
+    assert.equal(restored.state.sessionHistoryItems, saved);
+    assert.match(restored.state.sessionHistoryError, /retry/iu);
+    offline = false;
+    assert.equal(await restored.loadOlderSessionTimelinePage(direction), true);
+    const calibration = reads.at(-1)!;
+    assert.equal(calibration.searchParams.has('before'), false);
+    assert.equal(calibration.searchParams.has('after'), false);
+    assert.equal(calibration.searchParams.get('anchor'), (direction === 'before' ? saved[0] : saved.at(-1)).id);
+    assert.equal(restored.state.sessionHistoryItems.length, 50);
+    const seen = new Set<string>();
+    const remember = () => {
+      const items = restored.state.sessionHistoryItems;
+      const start = Number(items[0].id.slice('cached_row_'.length));
+      assert.deepEqual(Array.from(items, (item: { id: string }) => item.id), rows.slice(start, start + items.length).map(item => item.id));
+      for (const item of items) seen.add(item.id);
+    };
+    remember();
+    for (const [key, direction] of [['timelineNextBefore', 'before'], ['timelineNextAfter', 'after']] as const) {
+      for (let page = 0; restored.state.currentSession[key] != null; page++) {
+        assert.ok(page < 10);
+        assert.equal(await restored.loadOlderSessionTimelinePage(direction), true);
+        remember();
+      }
+    }
+    assert.equal(seen.size, rows.length);
+  }
+  for (const status of [403, 404]) {
+    const { api: denied, storage: deniedStorage } = await loadAppHarness({
+      storage: { codexWebTimelineCache: middle },
+      fetch: async () => ({ ok: false, status, json: async () => ({ error: status === 404 ? 'session_not_found' : 'forbidden' }) }),
+    });
+    denied.state.timelineCache.set(summary.id, { ...entry, batches: new Map(), approvals: new Map() });
+    deniedStorage.set('codexWebTimelineCache', middle);
+    denied.state.token = 'token';
+    denied.state.authSession = { id: 'auth', principal };
+    denied.state.sessionId = summary.id;
+    denied.state.currentSession = { ...summary };
+    denied.state.view = 'chat';
+    denied.restoreTimelineForSession(denied.state.currentSession);
+    denied.state.prompt = 'Keep this draft after cached access refusal';
+    assert.equal(denied.state.sessionHistoryItems.length, 80);
+    assert.equal(await denied.loadOlderSessionTimelinePage(), false);
+    assert.equal(denied.state.sessionId, null);
+    assert.equal(denied.state.timelineCache.has(summary.id), false, `HTTP ${status} must invalidate the unverified cache`);
+    assert.equal(JSON.parse(deniedStorage.get('codexWebTimelineCache') || '{"entries":[]}').entries.some(entry => entry.sessionId === summary.id), false);
+    assert.ok([...deniedStorage.entries()].some(([key, value]) => key.startsWith('codexWebPromptDrafts:') && value.includes('Keep this draft after cached access refusal')));
+  }
+});
+
+test('canonical paging drops a work-visible response after permission revocation', async () => {
+  const session = { id: 'scoped_history', cwd: '/repo', projectId: 'scoped_project', canViewWorkDetails: true };
+  const checkpoint = { generation: 'scoped', revision: 1 };
+  const rows = Array.from({ length: 63 }, (_, index) => {
+    const role = index % 3 === 0 ? 'user' : 'assistant';
+    const meta = index % 3 === 1 ? 'commentary' : role === 'assistant' ? 'final' : 'history';
+    const id = `message_${index}`;
+    return { id, kind: 'message', role, meta,
+      text: meta === 'commentary' ? `Sensitive work ${index}` : `Public message ${index}`,
+      timeline: { ...checkpoint, id, position: index + 1, version: 1, aliases: [] },
+    };
+  });
+  let release, started;
+  let accessDenied = false;
+  const held = new Promise(resolve => { release = resolve; });
+  const requested = new Promise(resolve => { started = resolve; });
+  const { api } = await loadAppHarness({ fetch: async path => {
+    const url = new URL(path, 'http://fixture');
+    const metadata = { session: { ...session, timelineCheckpoint: checkpoint } };
+    if (url.pathname.endsWith('/status')) return { ok: true, status: 200, json: async () => metadata };
+    if (url.pathname.endsWith('/timeline')) {
+      if (accessDenied) return { ok: false, status: 403, json: async () => ({ error: 'forbidden' }) };
+      const page = paginateSessionTimeline(rows, url, items => items, {
+        sessionId: session.id, scope: 'member:workspace', checkpoint,
+      });
+      if (url.searchParams.has('before')) { started(); await held; }
+      return { ok: true, status: 200, json: async () => ({ ...metadata, ...page }) };
+    }
+    throw new Error(`unexpected fetch ${path}`);
+  } });
+  api.state.token = 'token';
+  api.state.authSession = { id: 'auth', principal: { mode: 'multi', userId: 'member', isAdmin: false } };
+  api.state.projectsLoaded = true;
+  api.state.projects = [{ id: session.projectId, cwd: '/repo', canViewWorkDetails: true }];
+  api.state.sessions = [{ ...session }];
+  await api.selectSession(session.id);
+  assert.match(api.renderTimeline(), /Sensitive work/u);
+  const pending = api.loadOlderSessionTimelinePage();
+  await requested;
+  session.canViewWorkDetails = false;
+  api.state.currentSession.canViewWorkDetails = false;
+  api.state.projects[0].canViewWorkDetails = false;
+  api.enforceCurrentWorkDetailsAccess();
+  release();
+  assert.equal(await pending, false);
+  assert.doesNotMatch(api.renderTimeline(), /Sensitive work/u);
+  await api.refreshCurrentSessionMetadata({ hydrateTimeline: true, latest: true });
+  assert.equal(api.state.sessionHistoryItems, api.state.currentSession.timeline);
+  assert.equal(api.state.sessionHistoryItems.some(item => item.meta === 'commentary'), false);
+  assert.equal(api.state.sessionHistoryItems.every(item => item.timeline?.generation === checkpoint.generation), true);
+  accessDenied = true;
+  assert.equal(await api.loadOlderSessionTimelinePage(), false);
+  assert.equal(api.state.sessionId, null);
+  assert.equal(api.state.sessionHistoryItems.length, 0);
+  assert.equal(api.state.timelineCache.has(session.id), false);
+});
+
+test('canonical observer pages begin at the earliest edge and re-fetch evicted history', async () => {
+  const session = { id: 'bounded_observer', cwd: '/repo' };
+  const checkpoint = { generation: 'observer', revision: 1 };
+  const rows = Array.from({ length: 405 }, (_, index) => ({
+    id: `observed_${index}`, kind: 'message', role: 'assistant', text: `Observed message ${index}`,
+    timeline: { ...checkpoint, id: `observed_${index}`, position: index + 1, version: 1, aliases: [] },
+  }));
+  const { api } = await loadAppHarness({ fetch: async path => {
+    const url = new URL(path, 'http://fixture');
+    assert.equal(url.pathname, `/api/admin/sessions/${session.id}/timeline`);
+    const page = paginateSessionTimeline(rows, url, items => items, { sessionId: session.id, scope: 'admin:test:workspace', checkpoint });
+    return { ok: true, status: 200, json: async () => ({ session, ...page }) };
+  } });
+  api.state.token = 'token';
+  api.state.authSession = { id: 'auth', principal: { mode: 'multi', isAdmin: true } };
+  await api.openAdminObservedSession(session.id);
+  assert.equal(api.visibleTimelineItems()[0].id, 'observed_0');
+  assert.match(api.renderChat().innerHTML, /<span class="admin-status-badge">Read only<\/span>/u);
+  assert.equal(api.state.timeline.length, 0, 'an older observation keeps only separately owned live entries');
+  while (api.state.currentSession.timelineNextAfter != null) {
+    assert.equal(await api.loadOlderSessionTimelinePage('after'), true);
+    assert.ok(api.state.sessionHistoryItems.length <= 300);
+  }
+  assert.equal(api.visibleTimelineItems().at(-1).id, 'observed_404');
+  assert.ok(api.state.sessionHistoryItems[0].id !== 'observed_0');
+  while (api.state.currentSession.timelineNextBefore != null) assert.equal(await api.loadOlderSessionTimelinePage('before'), true);
+  assert.equal(api.state.sessionHistoryItems[0].id, 'observed_0');
 });
 
 test('runtime feedback refresh updates text without replacing its status node', async () => {
@@ -6263,6 +6907,7 @@ test('batch or activity with assistant updates in either frame order retain mess
     flushFrames();
     assert.match(timeline.innerHTML, /New answer/u);
     api.applyTurnEvent({ type: 'assistant.final', turnId: api.state.turnId, itemId: 'reply', text: '**Final answer**' }, null);
+    flushFrames();
     assert.match(timeline.innerHTML, /<strong>Final answer<\/strong>/u);
     api.state.timeline = [{ id: 'replacement', kind: 'message', role: 'user', label: 'You', text: 'Replacement history' }];
     api.refreshChatDynamicUi({ dirtyEntryIds: ['unknown_message'] });
@@ -6406,7 +7051,7 @@ test('composer expansion state changes do not re-render the whole chat while typ
 test('session list scroll position is restored when returning from chat or refresh', async () => {
   const app = await readFile(appUrl, 'utf8');
 
-  assert.match(app, /let sessionListRestoreScrollTop = null;/u);
+  assert.match(app, /let sessionListViewport = null;/u);
   assert.match(app, /function restoreSessionListScroll\(\)/u);
   assert.match(app, /function rememberSessionListScroll\(\)/u);
   assert.match(app, /if \(state\.view === 'sessions'\) \{\s*restoreSessionListScroll\(\);/u);
@@ -7748,10 +8393,11 @@ test('hidden-member downgrade clears sensitive work data from live, history, app
     approvals: [['approval_secret', sensitiveApproval]],
   });
   api.state.workDetailsOpen = true;
+  api.state.workDetailsTurnId = 'turn_secret';
 
   assert.equal(api.canViewCurrentWorkDetails(), true);
   assert.match(api.renderComposerStatus(), /id="open-work-details-button"/u);
-  assert.match(api.renderWorkDetailsDialog(), /cat packages\/private\/credentials\.txt/u);
+  assert.match(renderWorkDetails(api), /cat packages\/private\/credentials\.txt/u);
   assert.match(hydrateWorkBody(api, 'batch_secret'), /secret-output-value/u);
 
   api.upsertSession({
@@ -8070,6 +8716,7 @@ test('desktop session-list refresh immediately enforces a work visibility downgr
     approvals: [],
   });
   api.state.workDetailsOpen = true;
+  api.state.workDetailsTurnId = 'turn_secret';
 
   assert.equal(api.canViewCurrentWorkDetails(), true);
   await api.refreshSessionsList({ renderAfter: false, scope: 'all' });
@@ -8514,8 +9161,7 @@ test('work batches retain compact recovery metadata without raw transport payloa
   api.state.sessionId = 'session_raw_work';
   api.state.workDetailsOpen = true;
   api.state.workDetailsTurnId = 'turn_raw';
-  api.state.workDetailsVisibleEndIndex = 1;
-  const html = api.renderWorkDetailsDialog();
+  const html = renderWorkDetails(api);
   assert.match(html, /class="work-turn"/u);
   assert.match(html, /Run command/u);
   assert.match(html, /npm test/u);
@@ -8589,8 +9235,7 @@ test('file-change batches surface changed paths and line counts', async () => {
   api.state.sessionId = 'session_edit_work';
   api.state.workDetailsOpen = true;
   api.state.workDetailsTurnId = 'turn_edit';
-  api.state.workDetailsVisibleEndIndex = 1;
-  const shell = api.renderWorkDetailsDialog();
+  const shell = renderWorkDetails(api);
   assert.doesNotMatch(shell, /Modified/u, 'collapsed activity bodies are lazy');
   const html = hydrateWorkBody(api, 'edit_1');
   assert.match(html, /packages\/codex-web\/src\/runtime\.ts/u);
@@ -8605,7 +9250,6 @@ test('work details normalize structured output and heterogeneous file-change sha
   api.state.sessionId = 'session_structured_work';
   api.state.workDetailsOpen = true;
   api.state.workDetailsTurnId = 'turn_structured';
-  api.state.workDetailsVisibleEndIndex = 1;
   api.state.batches.set('edit_structured', {
     id: 'work_structured',
     turnId: 'turn_structured',
@@ -8624,7 +9268,7 @@ test('work details normalize structured output and heterogeneous file-change sha
       ],
     },
   });
-  const shell = api.renderWorkDetailsDialog();
+  const shell = renderWorkDetails(api);
   assert.doesNotMatch(shell, /Script completed/u);
   const html = hydrateWorkBody(api, 'edit_structured');
   assert.match(html, /packages\/codex-web\/public\/app\.js/u);
@@ -8662,11 +9306,10 @@ test('work dialog scopes activity to the current turn and windows long runs', as
     });
   }
   api.state.workDetailsTurnId = 'turn_current';
-  api.state.workDetailsVisibleEventLimit = 20;
-  api.state.workDetailsVisibleEndIndex = 200;
-  api.state.workDetailsFollowLatest = true;
-
-  const html = api.renderWorkDetailsDialog();
+  const view = api.getWorkView();
+  const snapshot = api.currentWorkDetailsSnapshot();
+  const latest = view.projectWindow(snapshot);
+  const html = renderWorkDetails(api, latest);
   assert.doesNotMatch(html, /OLD_SESSION_WORK_SHOULD_NOT_RENDER/u);
   assert.equal((html.match(/data-work-event-id=/gu) || []).length, 20);
   assert.match(html, /Show 20 earlier/u);
@@ -8674,13 +9317,14 @@ test('work dialog scopes activity to the current turn and windows long runs', as
   assert.match(html, /command-180</u);
   assert.match(html, /command-199</u);
 
-  api.state.workDetailsVisibleEventLimit = 40;
-  const earlierHtml = api.renderWorkDetailsDialog();
-  assert.equal((earlierHtml.match(/data-work-event-id=/gu) || []).length, 40);
+  const earlier = view.projectWindow(snapshot, latest, 'earlier');
+  const earlierHtml = renderWorkDetails(api, earlier);
+  assert.equal((earlierHtml.match(/data-work-event-id=/gu) || []).length, 20);
   assert.match(earlierHtml, /command-160</u);
+  assert.match(earlierHtml, /command-179</u);
+  assert.doesNotMatch(earlierHtml, /data-work-event-id="current_180"/u);
+  assert.equal(view.projectWindow(snapshot, earlier, 'newer').end, latest.end);
 
-  api.state.workDetailsFollowLatest = false;
-  api.state.workDetailsVisibleEventLimit = 20;
   api.state.batches.set('current_200', {
     turnId: 'turn_current',
     batchId: 'current_200',
@@ -8689,19 +9333,11 @@ test('work dialog scopes activity to the current turn and windows long runs', as
     status: 'running',
     summary: { command: 'command-200' },
   });
-  const frozenHtml = api.renderWorkDetailsDialog();
+  const frozenHtml = renderWorkDetails(api, view.projectWindow(api.currentWorkDetailsSnapshot(), latest));
   assert.match(frozenHtml, /1 new activity/u);
   assert.doesNotMatch(frozenHtml, /data-work-event-id="current_200"/u);
   assert.match(frozenHtml, /work-progress-current[^>]*>command-200</u);
 
-  api.state.workDetailsFollowLatest = true;
-  api.handleWorkDetailToggle({
-    target: {
-      open: true,
-      matches: (selector) => selector === '.work-detail',
-    },
-  });
-  assert.equal(api.state.workDetailsFollowLatest, false);
 });
 
 test('latest turns without tool activity do not reopen an older turn from the status bar', async () => {
@@ -9473,7 +10109,7 @@ test('opening a session markdown path shows loading then fetches content with be
         };
       }
       if (path === '/api/sessions/session_1/files/signed-audit/content?preview=1') {
-        return { ok: true, status: 200, text: async () => '# Audit' };
+        return new Response('# Audit');
       }
       throw new Error(`unexpected fetch ${path}`);
     },
@@ -9523,7 +10159,7 @@ test('admin observed sessions open documents through scoped read-only routes and
         };
       }
       if (requestPath === '/api/admin/sessions/session_observed/files/file_observed/content?preview=1') {
-        return { ok: true, status: 200, text: async () => '# Observed document' };
+        return new Response('# Observed document');
       }
       throw new Error(`unexpected fetch ${requestPath}`);
     },
@@ -9626,7 +10262,7 @@ test('closing nested document previews restores the original chat reading positi
   const { api, context } = await loadAppHarness({
     fetch: async (path) => path.endsWith('/resolve')
       ? { ok: true, status: 200, json: async () => ({ file: { id: 'file_a', name: 'a.md', kind: 'markdown', contentUrl: '/api/sessions/session_1/files/a/content' } }) }
-      : { ok: true, status: 200, text: async () => '# A' },
+      : new Response('# A'),
   });
   api.state.token = 'token';
   api.state.authSession = { id: 'auth_1' };
@@ -9648,7 +10284,8 @@ test('closing nested document previews restores the original chat reading positi
 });
 
 test('closing a session file aborts late content and clears viewer state', async () => {
-  let releaseText: ((value: string) => void) | null = null;
+  let contentBody: ReadableStream<Uint8Array> | null = null;
+  let bodyCancelled = false;
   let contentSignal: AbortSignal | null = null;
   const { api } = await loadAppHarness({
     fetch: async (path, options = {}) => {
@@ -9656,13 +10293,14 @@ test('closing a session file aborts late content and clears viewer state', async
         return { ok: true, status: 200, json: async () => ({ file: { id: 'file_a', name: 'a.md', kind: 'markdown', contentUrl: '/api/sessions/session_1/files/a/content' } }) };
       }
       contentSignal = options.signal || null;
-      return {
-        ok: true,
-        status: 200,
-        text: async () => await new Promise<string>((resolve) => {
-          releaseText = resolve;
-        }),
-      };
+      contentBody = new ReadableStream({
+        pull: () => new Promise<void>(() => {}),
+        cancel: () => {
+          bodyCancelled = true;
+          return new Promise<void>(() => {});
+        },
+      });
+      return new Response(contentBody);
     },
   });
   api.state.token = 'token';
@@ -9676,8 +10314,9 @@ test('closing a session file aborts late content and clears viewer state', async
   api.closeSessionFileViewer();
 
   assert.equal(contentSignal?.aborted, true);
-  releaseText?.('late content');
   await pending;
+  assert.equal(bodyCancelled, true);
+  assert.equal(contentBody?.locked, false);
   assert.equal(api.state.currentSessionFile, null);
   assert.equal(api.state.currentSessionFileContent, '');
   assert.equal(api.state.currentSessionFileLoading, false);
@@ -9700,7 +10339,8 @@ test('session file viewer previews pdf and image blobs and revokes URLs on switc
         const image = created.length > 0;
         return { ok: true, status: 200, json: async () => ({ file: { id: image ? 'image' : 'pdf', name: image ? 'preview.png' : 'brief.pdf', kind: image ? 'image' : 'pdf', mimeType: image ? 'image/png' : 'application/pdf', contentUrl: image ? '/api/sessions/session_1/files/image/content' : '/api/sessions/session_1/files/pdf/content' } }) };
       }
-      return { ok: true, status: 200, blob: async () => new Blob(['binary']) };
+      const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
+      return new Response(path.endsWith('/image/content?preview=1') ? new Uint8Array(image) : 'binary');
     },
   });
   api.state.token = 'token';
@@ -9747,7 +10387,7 @@ test('session file viewer downloads xlsx paths as generic files', async () => {
           }),
         };
       }
-      return { ok: true, status: 200, blob: async () => new Blob(['xlsx']) };
+      return new Response('xlsx');
     },
   });
   api.state.token = 'token';
@@ -9769,7 +10409,7 @@ test('closing a session file restores the prior chat timeline position', async (
   const { api, context } = await loadAppHarness({
     fetch: async (path) => path.endsWith('/resolve')
       ? { ok: true, status: 200, json: async () => ({ file: { id: 'file_a', name: 'a.md', kind: 'markdown', contentUrl: '/api/sessions/session_1/files/a/content' } }) }
-      : { ok: true, status: 200, text: async () => '# A' },
+      : new Response('# A'),
   });
   api.state.token = 'token';
   api.state.authSession = { id: 'auth_1' };
@@ -9804,7 +10444,7 @@ test('session file viewer renders a focused not-found error with retry', async (
   await api.openSessionFileByPath('missing.md');
 
   const html = context.document.querySelector('#app').innerHTML;
-  assert.match(html, /File not found\./u);
+  assert.match(html, /File unavailable\. Check the path and session access\./u);
   assert.match(html, /id="retry-session-file-button"/u);
 });
 
@@ -10168,7 +10808,7 @@ test('weak-network session failures keep cached sessions and require a manual re
   await assert.rejects(() => api.refreshSessionsList({ renderAfter: false, scope: 'all' }));
   assert.equal(requests, 1);
   assert.equal(api.state.sessionsError, 'Could not update sessions.');
-  assert.match(api.renderSessionCards(), /role="alert"[\s\S]*Could not update sessions\.[\s\S]*id="retry-sessions-button"/u);
+  assert.match(api.renderSessionCards(), /data-tone="warn" role="status"[\s\S]*Could not update sessions\.[\s\S]*id="retry-sessions-button"/u);
   assert.match(api.renderSessionCards(), /Cached task remains visible/u);
 
   online = true;
@@ -10615,8 +11255,7 @@ test('thread work updates render failed command details and a visible error mess
 
   api.state.workDetailsOpen = true;
   api.state.workDetailsTurnId = 'turn_work_error';
-  api.state.workDetailsVisibleEndIndex = 1;
-  const workHtml = api.renderWorkDetailsDialog();
+  const workHtml = renderWorkDetails(api);
   assert.match(workHtml, /class="work-turn"/u);
   assert.doesNotMatch(workHtml, /work-error|error-badge/u);
   assert.match(workHtml, /Exit 1/u);
@@ -11708,21 +12347,34 @@ test('logout during delivery resets sending state for a later login', async () =
 });
 
 test('network failures during auth restore preserve the cached login and token', async () => {
+  let reachable = false;
+  const restored = createRestoreAuthFetch();
   const { api } = await loadAppHarness({
-    fetch: async () => {
-      throw new Error('network unavailable');
+    fetch: async (path: string) => {
+      if (!reachable) throw new Error('network unavailable');
+      return restored(path);
     },
   });
   const cachedAuth = { id: 'cached' };
   api.state.token = 'stored-token';
   api.state.authSession = cachedAuth;
+  api.state.error = 'Unrelated draft could not be saved';
 
   await api.restoreAuth();
 
   assert.equal(api.state.token, 'stored-token');
   assert.equal(api.state.authSession, cachedAuth);
   assert.equal(api.state.status, 'Offline');
-  assert.match(api.state.error, /network unavailable/u);
+  assert.equal(api.state.sessionsLoading, false);
+  assert.equal(api.state.sessionsError, '');
+  assert.equal(api.authRestoreFeedback().failed, true);
+  assert.equal(api.state.error, 'Unrelated draft could not be saved');
+
+  reachable = true;
+  await api.restoreAuth();
+  assert.equal(api.state.authSession.id, 'auth_1');
+  assert.equal(api.authRestoreFeedback().failed, false);
+  assert.equal(api.state.error, 'Unrelated draft could not be saved');
 });
 
 test('new-session slash commands use the durable submission endpoint', async () => {
@@ -11782,7 +12434,7 @@ test('timeline omits every empty message while retaining attachment-only message
     },
   ];
 
-  assert.deepEqual(api.visibleTimelineItems().map((item) => item.id), ['attachment_user']);
+  assert.deepEqual(Array.from(api.visibleTimelineItems(), item => item.id), ['attachment_user']);
 });
 
 test('approval requests remain standalone actionable cards while work stays out of the timeline', async () => {
@@ -11905,8 +12557,7 @@ test('authorized work batches stay out of the timeline while details remain avai
   assert.match(chatHtml, /id="open-work-details-button"/u);
   api.state.workDetailsOpen = true;
   api.state.workDetailsTurnId = 'turn_inline';
-  api.state.workDetailsVisibleEndIndex = 1;
-  const detailsHtml = api.renderWorkDetailsDialog();
+  const detailsHtml = renderWorkDetails(api);
   assert.match(detailsHtml, /class="work-turn"/u);
   assert.match(detailsHtml, /npm test -- --focused/u);
   assert.doesNotMatch(detailsHtml, /12 passed/u);
@@ -12105,8 +12756,7 @@ test('v2 timeline cache migration removes inline and aggregate work while retain
   assert.doesNotMatch(api.renderChat().innerHTML, /inline-work-row|class="work-turn"/u);
   api.state.workDetailsOpen = true;
   api.state.workDetailsTurnId = 'turn_aggregate';
-  api.state.workDetailsVisibleEndIndex = 1;
-  const detailsHtml = api.renderWorkDetailsDialog();
+  const detailsHtml = renderWorkDetails(api);
   assert.match(detailsHtml, /class="work-turn"/u);
   assert.match(detailsHtml, /aggregate command/u);
 });
@@ -12253,6 +12903,100 @@ test('timeline cache bounds persisted batches and approvals', async () => {
   assert.ok(entry.approvals.length <= api.MAX_TIMELINE_CACHE_MAP_ITEMS);
   assert.ok(entry.batches.every(([, item]) => item.summary.output.length <= api.MAX_TIMELINE_SUMMARY_TEXT));
   assert.ok(entry.approvals.every(([, item]) => item.summary.command.length <= api.MAX_TIMELINE_SUMMARY_TEXT));
+});
+
+test('timeline cache reuses four unchanged entries across active checkpoint writes', async () => {
+  const recentEntries = Array.from({ length: 5 }, (_, index) => ({
+    sessionId: `cached_${index}`,
+    savedAt: index,
+    timeline: [{ id: `message_${index}`, kind: 'message', role: 'user', text: `Question ${index}` }],
+    batches: [], approvals: [],
+  }));
+  const { api, storage, context } = await loadAppHarness({
+    storage: { codexWebToken: 'cached-device-token', codexWebTimelineCache: JSON.stringify({ version: 3, entries: recentEntries }) },
+  });
+  const encodedSessions: string[] = [];
+  Object.assign(context, { recordEncodedSession: (sessionId: string) => encodedSessions.push(sessionId) });
+  vm.runInContext(`{
+    const stringify = JSON.stringify;
+    JSON.stringify = (value, ...args) => {
+      if (value?.sessionId && Array.isArray(value.timeline)) recordEncodedSession(value.sessionId);
+      return stringify(value, ...args);
+    };
+  }`, context);
+  const message = { id: 'message_4', kind: 'message', role: 'user', text: 'Question 4' };
+  api.state.sessionId = 'cached_4';
+  api.state.currentSession = { id: 'cached_4', timeline: [message], timelineComplete: true };
+  api.state.timeline = [message];
+  api.state.sessionHistoryItems = [message];
+  api.state.turnId = 'current_turn';
+  api.state.lastTurnEventEpoch = 'stream_epoch';
+  api.state.lastTurnEventSequence = 1;
+
+  assert.equal(api.saveCurrentTimeline(), true);
+  assert.equal(encodedSessions.length, 5);
+  const active = api.state.timelineCache.get('cached_4');
+  const inactive = api.state.timelineCache.get('cached_3');
+
+  encodedSessions.length = 0;
+  api.state.lastTurnEventSequence = 2;
+  assert.equal(api.saveCurrentTimeline(), true);
+  const checkpoint = api.state.timelineCache.get('cached_4');
+  assert.deepEqual(encodedSessions, ['cached_4']);
+  assert.equal(api.state.timelineCache.get('cached_3'), inactive);
+  assert.equal(checkpoint.timeline, active.timeline);
+  assert.equal(checkpoint.history, active.history);
+  assert.equal(checkpoint.batches, active.batches);
+  assert.equal(checkpoint.approvals, active.approvals);
+  assert.equal(JSON.parse(storage.get('codexWebTimelineCache')).entries[0].streamCursor.sequence, 2);
+
+  vm.runInContext(`replaceTimelineEntry(0, { ...state.timeline[0], text: 'Updated text' });`, context);
+  Object.assign(api.state.currentSession, { timelineHasNewer: true, timelineNextAfter: 'next', timelineCheckpoint: { generation: 'new_generation', revision: 3 } });
+  assert.equal(api.saveCurrentTimeline(), true);
+  const { entries } = JSON.parse(storage.get('codexWebTimelineCache'));
+  assert.equal(entries[0].timeline[0].text, 'Updated text');
+  assert.equal(entries[0].history[0].text, 'Question 4');
+  assert.equal(entries[0].nextAfter, 'next');
+  assert.equal(entries[0].timelineCheckpoint.generation, 'new_generation');
+  assert.equal(entries[0].checkpointComplete, false);
+  assert.equal(entries[0].streamCursor, undefined);
+});
+
+test('failed durable timeline checkpoint can retry without losing the preview or its full live message', async () => {
+  let fail = true;
+  const failure = new Error('Fixture timeline storage quota');
+  const { api, storage } = await loadAppHarness({
+    onLocalStorageSetItem(key) {
+      if (fail && key === 'codexWebTimelineCache') throw failure;
+    },
+  });
+  const text = 'Long answer '.repeat(1500);
+  const message = { id: 'large_answer', kind: 'message', role: 'assistant', meta: 'final', text };
+  api.state.sessionId = 'long_history';
+  api.state.currentSession = { id: 'long_history', timeline: [message], timelineComplete: true };
+  api.state.timeline = [message];
+  api.state.sessionHistoryItems = [message];
+  api.state.turnId = 'long_turn';
+  api.state.lastTurnEventSequence = 8;
+
+  assert.equal(api.saveCurrentTimeline(), false);
+  assert.throws(() => api.saveCurrentTimeline({ requireDurable: true }), error => error === failure);
+  assert.equal(api.state.timeline[0].text, text);
+  const activeSnapshot = api.state.timelineCache.get('long_history');
+  assert.equal(activeSnapshot.timeline[0].contentPreview, true);
+  assert.equal(storage.has('codexWebTimelineCache'), false);
+
+  fail = false;
+  assert.equal(api.saveCurrentTimeline({ requireDurable: true }), true);
+  assert.equal(api.state.timelineCache.get('long_history').timeline, activeSnapshot.timeline);
+  const stored = storage.get('codexWebTimelineCache');
+  const { version, entries } = JSON.parse(stored);
+  assert.equal(version, 3);
+  assert.equal(entries[0].historyComplete, false);
+  assert.equal(entries[0].streamCursor, undefined);
+  assert.ok(entries[0].timeline[0].text.length < text.length);
+  const recovered = await loadAppHarness({ storage: { codexWebToken: 'cached-device-token', codexWebTimelineCache: stored } });
+  assert.equal(recovered.api.state.timelineCache.get('long_history').timeline[0].contentPreview, true);
 });
 
 test('timeline cache keeps only the five most recently saved sessions', async () => {
@@ -13232,7 +13976,7 @@ test('global sidebar tooltip is body-level and positions outside overflow contai
     readFile(stylesUrl, 'utf8'),
   ]);
 
-  assert.match(index, /<\/div>\s*<div id="global-tooltip" class="global-tooltip" role="tooltip" aria-hidden="true"><\/div>\s*<script data-cfasync="false" src="\/pwa-pull-refresh/u);
+  assert.match(index, /<\/div>\s*<div id="global-tooltip" class="global-tooltip" role="tooltip" aria-hidden="true"><\/div>\s*<!-- Classic startup dependencies -->\s*<script data-cfasync="false" src="\/pwa-pull-refresh/u);
   assert.match(app, /UI\.bindSidebarTooltips\?\.\(/u);
   assert.match(uiKit, /function bindSidebarTooltips\(sidebar, tooltip, signal\)/u);
   assert.match(uiKit, /sidebar\.classList\.contains\('expanded'\)/u);
@@ -14962,11 +15706,7 @@ test('desktop session file links open in the right-pane overlay and close back t
         };
       }
       if (String(url) === '/api/sessions/session_a/files/file_summary/content?preview=1') {
-        return {
-          ok: true,
-          status: 200,
-          text: async () => '# Summary',
-        };
+        return new Response('# Summary');
       }
       throw new Error(`unexpected fetch ${url}`);
     },
@@ -15096,7 +15836,7 @@ test('session file viewer renders markdown and sandboxed html files', async () =
 });
 
 test('markdown session files wrap long text within the mobile viewport', async () => {
-  const styles = await readFile(stylesUrl, 'utf8');
+  const styles = (await Promise.all([stylesUrl, new URL('../public/session-file-viewer.css', import.meta.url)].map(url => readFile(url, 'utf8')))).join('\n');
 
   assert.match(styles, /\.session-file-document\s*\{[^}]*overflow-wrap:\s*anywhere;/su);
   assert.match(styles, /\.markdown-body p,\s*\.markdown-body li,\s*\.markdown-body blockquote,\s*\.markdown-body h1,\s*\.markdown-body h2,\s*\.markdown-body h3,\s*\.markdown-body td,\s*\.markdown-body th\s*\{[^}]*overflow-wrap:\s*anywhere;/su);
@@ -15233,7 +15973,7 @@ test('session menu and navigation no longer expose reports UI', async () => {
 });
 
 test('file and attachment controls meet mobile touch target sizing', async () => {
-  const styles = await readFile(stylesUrl, 'utf8');
+  const styles = (await Promise.all([stylesUrl, new URL('../public/session-file-viewer.css', import.meta.url)].map(url => readFile(url, 'utf8')))).join('\n');
   assert.match(styles, /\.message-attachment\s*\{[^}]*min-height:\s*44px;/su);
   assert.match(styles, /\.attachment-main\s*\{[^}]*min-height:\s*44px;/su);
   assert.match(styles, /\.page-nav-action\s*\{[^}]*min-height:\s*44px;/su);
@@ -15897,7 +16637,7 @@ test('session list load-more failures preserve the first page and expose a retry
 
   await assert.rejects(() => api.loadMoreSessions());
   assert.equal(JSON.stringify(api.state.sessions.map((session) => session.id)), JSON.stringify(['session_kept']));
-  assert.match(api.renderSessionCards(), /Could not load older sessions\.[\s\S]*id="retry-sessions-button"/u);
+  assert.match(api.renderSessionCards(), /Could not load older sessions\.[\s\S]*id="retry-sessions-more-button"/u);
 
   failOlderPage = false;
   await api.loadMoreSessions();
@@ -15963,6 +16703,349 @@ test('auth expiration clears cached session summaries from local storage', async
   assert.equal(storage.get('codexWebToken'), undefined);
   assert.equal(storage.get('codexWebSessionsCache'), undefined);
   assert.equal(api.state.authSession, null);
+});
+
+test('auth expiration flushes the latest typed draft and ready attachments before teardown', async () => {
+  const timers = new Map();
+  let nextTimer = 0;
+  const { api, context, storage } = await loadAppHarness({
+    setTimeout: (run, delay) => { const id = ++nextTimer; timers.set(id, { run, delay }); return id; },
+    clearTimeout: id => timers.delete(id),
+  });
+  const session = { id: 'draft_on_expiry', cwd: '/repo', settings: {} };
+  const principal = { mode: 'multi', userId: 'draft_owner', isAdmin: false };
+  const attachment = { id: 'attachment_1', status: 'ready', fileName: 'draft.txt', uploaded: { localPath: '/repo/draft.txt' } };
+  Object.assign(api.state, {
+    token: 'original-token', authSession: { id: 'original-device', principal },
+    view: 'chat', sessionId: session.id, currentSession: session, composerAttachments: [attachment],
+  });
+  api.render();
+  const input = context.document.querySelector('#prompt-input');
+  input.value = 'First version';
+  input.__listeners.get('input')({ target: input });
+  [...timers.values()].find(timer => timer.delay === 300).run();
+  input.value = 'First version with the latest edit';
+  input.__listeners.get('input')({ target: input });
+  const draftKey = 'codexWebPromptDrafts:multi:draft_owner';
+  const savedDraft = () => JSON.parse(storage.get(draftKey))[session.id];
+  assert.equal(savedDraft().prompt, 'First version');
+
+  api.handleApiError({ status: 401, payload: { error: 'invalid_session' } });
+
+  assert.equal(savedDraft().prompt, input.value);
+  assert.equal(savedDraft().attachments[0].uploaded.localPath, '/repo/draft.txt');
+  assert.equal(api.state.authSession, null);
+  assert.equal(api.state.prompt, '');
+  assert.ok(![...timers.values()].some(timer => timer.delay === 300));
+
+  Object.assign(api.state, { token: 'different-token', authSession: { id: 'different-device', principal: { ...principal, userId: 'other_owner' } } });
+  api.restorePromptDraftForSession(session.id);
+  assert.equal(api.state.prompt, '');
+  assert.equal(api.state.composerAttachments.length, 0);
+  Object.assign(api.state, { token: 'replacement-token', authSession: { id: 'replacement-device', principal } });
+  api.restorePromptDraftForSession(session.id);
+  assert.equal(api.state.prompt, input.value);
+  assert.equal(api.state.composerAttachments[0].uploaded.localPath, '/repo/draft.txt');
+});
+
+test('auth expiration does not flush a pending draft to an unconfirmed cached owner', async () => {
+  const { api, context, storage } = await loadAppHarness({ setTimeout: () => 1, clearTimeout: () => {} });
+  const session = { id: 'cached_draft', cwd: '/repo', settings: {} };
+  const owner = 'multi:previous_owner';
+  const draftKey = `codexWebPromptDrafts:${owner}`;
+  const saved = JSON.stringify({ [session.id]: { prompt: 'Saved draft', attachments: [], updatedAt: Date.now() } });
+  storage.set(draftKey, saved);
+  storage.set('codexWebDraftOwner', JSON.stringify({ owner, token: 'cached-token' }));
+  Object.assign(api.state, {
+    token: 'cached-token', authSession: { id: 'cached' }, view: 'chat', sessionId: session.id, currentSession: session,
+  });
+  api.render();
+  const input = context.document.querySelector('#prompt-input');
+  input.value = 'Unverified draft edit';
+  input.__listeners.get('input')({ target: input });
+  assert.equal(api.state.prompt, input.value);
+
+  api.handleApiError({ status: 401, payload: { error: 'invalid_session' } });
+
+  assert.equal(storage.get(draftKey), saved);
+  assert.equal(api.state.authSession, null);
+});
+
+test('auth expiration retains quota-rejected drafts across account changes without reviving queued text', async () => {
+  let rejectDraftWrites = false;
+  const draftKey = 'codexWebPromptDrafts:multi:draft_owner';
+  const session = { id: 'draft_on_quota', cwd: '/repo', settings: {} };
+  const { api, context, storage } = await loadAppHarness({
+    setTimeout: () => 1, clearTimeout: () => {},
+    onLocalStorageSetItem: (key) => {
+      if (rejectDraftWrites && key.startsWith('codexWebPromptDrafts:')) throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    },
+  });
+  const openAs = (userId) => Object.assign(api.state, {
+    token: `token-${userId}`, authSession: { id: `device-${userId}`, principal: { mode: 'multi', userId } },
+    sessionId: session.id, currentSession: session, view: 'chat',
+  });
+  storage.set(draftKey, JSON.stringify({ [session.id]: { prompt: 'Earlier saved text', attachments: [], updatedAt: Date.now() } }));
+  openAs('draft_owner');
+  api.render();
+  const input = context.document.querySelector('#prompt-input');
+  input.value = 'Unsaved latest text';
+  input.__listeners.get('input')({ target: input });
+  rejectDraftWrites = true;
+
+  api.handleApiError({ status: 401 });
+
+  assert.equal(api.state.prompt, '');
+  assert.equal(JSON.parse(storage.get(draftKey))[session.id].prompt, 'Earlier saved text');
+  openAs('other_owner');
+  api.restorePromptDraftForSession(session.id);
+  assert.equal(api.state.prompt, '');
+  api.render();
+  const otherInput = context.document.querySelector('#prompt-input');
+  otherInput.value = 'Second owner’s unsaved text';
+  otherInput.__listeners.get('input')({ target: otherInput });
+  api.handleApiError({ status: 401 });
+  openAs('draft_owner');
+  api.restorePromptDraftForSession(session.id);
+  assert.equal(api.state.prompt, input.value);
+  assert.equal(api.state.draftStorageFailed, true);
+
+  api.state.pendingTurn = true;
+  api.state.turnId = null;
+  await api.onComposerSubmit({ preventDefault() {} });
+  assert.equal(api.state.queuedMessages.get(session.id)[0].text, input.value);
+  assert.equal(api.state.prompt, '');
+  api.handleApiError({ status: 401 });
+
+  openAs('draft_owner');
+  api.restorePromptDraftForSession(session.id);
+  assert.equal(api.state.prompt, '');
+  openAs('other_owner');
+  api.restorePromptDraftForSession(session.id);
+  assert.equal(api.state.prompt, otherInput.value);
+});
+
+test('draft recovery capacity preserves earlier owners when the next draft does not fit', async () => {
+  const { context } = await loadAppHarness();
+  const store = context.CodexWebDrafts.createStore({ getItem: () => null, setItem() {}, removeItem() {} });
+  const draft = { prompt: 'Unsaved', attachments: [], updatedAt: Date.now() };
+  for (let index = 0; index < 50; index++) assert.equal(store.remember(`owner-${index}`, 'active', draft), true);
+  assert.equal(store.remember('next-owner', 'active', draft), false);
+  assert.equal(store.recovered('owner-0', 'active').prompt, draft.prompt);
+  assert.equal(store.recovered('owner-49', 'active').prompt, draft.prompt);
+  assert.equal(store.recovered('next-owner', 'active'), undefined);
+  store.clear('owner-0');
+  assert.equal(store.recovered('owner-0', 'active'), undefined);
+  assert.equal(store.remember('next-owner', 'active', draft), true);
+  assert.equal(store.remember('next-owner', 'active', { ...draft, prompt: 'x'.repeat(1000000) }), false);
+  assert.equal(store.recovered('next-owner', 'active').prompt, draft.prompt);
+});
+
+test('durable draft writing rejects the same size boundary as restoring and preserves the previous draft', async () => {
+  const { context } = await loadAppHarness();
+  const stored = new Map();
+  const store = context.CodexWebDrafts.createStore({ getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value), removeItem: key => stored.delete(key) });
+  const draft = { prompt: 'x'.repeat(200000), attachments: [], updatedAt: Date.now() };
+  assert.equal(store.write('owner', 'draft', draft), true);
+  assert.equal(store.read('owner').draft.prompt.length, 200000);
+  const oversized = { ...draft, prompt: `${draft.prompt}y` };
+  assert.equal(store.write('owner', 'draft', oversized), false);
+  assert.equal(store.read('owner').draft.prompt, draft.prompt);
+  assert.equal(store.remember('owner', 'draft', oversized), true);
+  assert.equal(store.recovered('owner', 'draft').prompt, oversized.prompt);
+  const escaped = { ...draft, prompt: String.fromCharCode(0).repeat(200000) };
+  assert.ok(JSON.stringify(escaped).length > 1000000);
+  assert.equal(store.write('owner', 'draft', escaped), false);
+  assert.equal(store.read('owner').draft.prompt, draft.prompt);
+  assert.equal(store.recovered('owner', 'draft').prompt, oversized.prompt);
+});
+
+test('a sent durable draft stays cleared after re-login if deleting its stored copy failed', async () => {
+  const draftKey = 'codexWebPromptDrafts:single';
+  const session = { id: 'sent_draft', cwd: '/repo', settings: {} };
+  const text = 'Previously saved and now sent';
+  let posts = 0;
+  const { api, storage } = await loadAppHarness({
+    onLocalStorageSetItem(key, value) {
+      if (key === draftKey && !JSON.parse(value)[session.id]) throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    },
+    fetch: async (path, options) => {
+      if (path === `/api/sessions/${session.id}/turns` && options.method === 'POST') {
+        posts++;
+        const { submissionId } = JSON.parse(options.body);
+        return { ok: true, status: 200, json: async () => ({ session, turnId: 'sent_turn', submission: {
+          id: submissionId, status: 'submitted', sessionId: session.id, turnId: 'sent_turn', clientMessageId: 'sent_message',
+        } }) };
+      }
+      if (path === '/api/turns/sent_turn/events') return { ok: true, status: 200, body: new ReadableStream() };
+      return { ok: true, status: 204 };
+    },
+  });
+  const auth = { id: 'device', principal: { mode: 'single' } };
+  storage.set(draftKey, JSON.stringify({ [session.id]: { prompt: text, attachments: [], updatedAt: Date.now() } }));
+  Object.assign(api.state, { token: 'token', authSession: auth, view: 'chat', sessionId: session.id, currentSession: session });
+  api.restorePromptDraftForSession(session.id);
+  assert.equal(api.state.prompt, text);
+  await api.onComposerSubmit({ preventDefault() {} });
+  assert.equal(posts, 1);
+  assert.equal(api.state.prompt, '');
+  assert.equal(JSON.parse(storage.get(draftKey))[session.id].prompt, text);
+  api.handleApiError({ status: 401 });
+  Object.assign(api.state, { token: 'replacement-token', authSession: auth });
+  api.restorePromptDraftForSession(session.id);
+  assert.equal(api.state.prompt, '');
+  assert.equal(posts, 1);
+});
+
+test('an approval deadline leaves delivery unknown across navigation and waits for a matching resolution', async () => {
+  const timers = new Map();
+  let nextTimer = 0;
+  const posted = [];
+  const { api } = await loadAppHarness({
+    fetch: (path, { signal }) => { posted.push({ path, signal }); return new Promise(() => {}); },
+    setTimeout: (run, delay) => { const id = ++nextTimer; timers.set(id, { run, delay }); return id; },
+    clearTimeout: id => timers.delete(id),
+  });
+  const session = { id: 'approval_session', cwd: '/repo', settings: {} };
+  const request = { type: 'approval.requested', turnId: 'approval_turn', approvalId: 'held_approval', approvalKind: 'command', summary: { command: 'pwd', availableDecisionKeys: ['accept', 'decline'] } };
+  Object.assign(api.state, { token: 'token', authSession: { id: 'device', principal: { mode: 'single' } },
+    view: 'chat', currentSession: session, sessionId: session.id, turnId: request.turnId, pendingTurn: true });
+  api.applyTurnEvent(request);
+  const card = () => api.renderTimelineItem(api.state.approvals.get(request.approvalId));
+  const pending = api.resolveApproval(request.approvalId, 'accept');
+  assert.equal(posted.length, 1);
+  assert.match(card(), /is-sending/u);
+  await api.resolveApproval(request.approvalId, 'deny');
+  assert.equal(posted.length, 1);
+
+  api.cancelSessionOpen();
+  Object.assign(api.state, { sessionId: 'new_session', currentSession: { id: 'new_session' }, approvals: new Map(), timeline: [], error: 'Other session feedback' });
+  [...timers.values()].find(timer => timer.delay === 30000).run();
+  await pending;
+  assert.equal(posted[0].signal.aborted, true);
+  assert.equal(api.state.error, 'Other session feedback');
+
+  api.cancelSessionOpen();
+  Object.assign(api.state, { sessionId: session.id, currentSession: session, turnId: request.turnId, pendingTurn: true, error: '' });
+  api.applyTurnEvent(request);
+  assert.match(card(), /is-uncertain/u);
+  assert.match(card(), /Check approval status/u);
+  await api.resolveApproval(request.approvalId, 'accept');
+  assert.equal(posted.length, 1);
+
+  api.applyTurnEvent({ type: 'approval.resolved', turnId: request.turnId, approvalId: request.approvalId, decision: 'accepted' });
+  assert.match(card(), /is-resolved/u);
+  assert.doesNotMatch(card(), /Check approval status/u);
+  assert.equal(posted.length, 1);
+});
+
+test('a delayed accepted approval remains acknowledged for its exact turn across navigation', async () => {
+  for (const returnBeforeReply of [false, true]) {
+    let release;
+    const reply = new Promise(resolve => { release = resolve; });
+    let posts = 0;
+    const { api } = await loadAppHarness({ fetch: () => { posts++; return reply; } });
+    const session = { id: 'original_session', cwd: '/repo', settings: {} };
+    const request = { type: 'approval.requested', turnId: 'original_turn', approvalId: 'original_approval', approvalKind: 'command', summary: { command: 'pwd', availableDecisionKeys: ['accept', 'decline'] } };
+    function reopen() {
+      api.cancelSessionOpen();
+      Object.assign(api.state, { sessionId: session.id, currentSession: session, turnId: request.turnId, pendingTurn: true, approvals: new Map(), timeline: [] });
+      api.applyTurnEvent(request);
+    }
+    Object.assign(api.state, { token: 'token', authSession: { id: 'device', principal: { mode: 'single' } }, view: 'chat' });
+    reopen();
+    const pending = api.resolveApproval(request.approvalId, 'accept');
+    api.cancelSessionOpen();
+    Object.assign(api.state, { sessionId: 'second_session', currentSession: { id: 'second_session' }, approvals: new Map(), timeline: [], status: 'Other session status' });
+    if (returnBeforeReply) reopen();
+    release({ ok: true, status: 200, json: async () => ({ ok: true }) });
+    await pending;
+    if (!returnBeforeReply) {
+      assert.equal(api.state.status, 'Other session status');
+      assert.equal(api.state.approvals.size, 0);
+      reopen();
+    }
+    const card = api.renderTimelineItem(api.state.approvals.get(request.approvalId));
+    assert.match(card, /is-resolved/u);
+    assert.doesNotMatch(card, /data-approval-action=/u);
+    await api.resolveApproval(request.approvalId, 'accept');
+    assert.equal(posts, 1);
+  }
+});
+
+test('approval capacity blocks a new POST without evicting decisions and releases pending transports on expiry', async () => {
+  const posted = [];
+  const { api } = await loadAppHarness({ fetch: (path, { signal }) => { posted.push({ path, signal }); return new Promise(() => {}); } });
+  const session = { id: 'approval_session', cwd: '/repo', settings: {} };
+  Object.assign(api.state, { token: 'token', authSession: { id: 'device', principal: { mode: 'single' } },
+    view: 'chat', currentSession: session, sessionId: session.id, turnId: 'approval_turn', pendingTurn: true });
+  const approvals = Array.from({ length: 33 }, (_, index) => ({ id: `approval_${index}`, approvalId: `approval_${index}`,
+    kind: 'approval', approvalKind: 'command', turnId: 'approval_turn', summary: { command: 'pwd', availableDecisionKeys: ['accept', 'decline'] } }));
+  api.state.approvals = new Map(approvals.map(item => [item.approvalId, item]));
+  const pending = approvals.slice(0, 32).map(item => api.resolveApproval(item.approvalId, 'accept'));
+  await api.resolveApproval(approvals[32].approvalId, 'accept');
+  assert.equal(posted.length, 32);
+  assert.match(api.renderTimelineItem(approvals[0]), /is-sending/u);
+  assert.match(api.renderTimelineItem(approvals[32]), /is-capacity[\s\S]*Check approval status/u);
+  api.handleApiError({ status: 401 });
+  await Promise.all(pending);
+  assert.ok(posted.every(item => item.signal.aborted));
+  assert.equal(api.state.authSession, null);
+});
+
+test('fresh matching terminal status frees approval capacity and preserves an acknowledged decision', async () => {
+  const session = { id: 'approval_session', cwd: '/repo', settings: {} };
+  const statusPath = `/api/sessions/${session.id}/status`;
+  let summary = { ...session };
+  const posts = [];
+  const { api } = await loadAppHarness({ fetch: async (path, options) => {
+    if (path === statusPath) return { ok: true, status: 200, json: async () => ({ session: summary }) };
+    assert.equal(options.method, 'POST');
+    posts.push(path);
+    const status = path.includes('/approval_1/') ? 409 : path.includes('/approval_2/') ? 502 : 200;
+    return { ok: status === 200, status, json: async () => ({}) };
+  } });
+  const approvals = Array.from({ length: 33 }, (_, index) => ({ id: `approval_${index}`, approvalId: `approval_${index}`,
+    kind: 'approval', approvalKind: 'command', turnId: `approval_turn_${index}`, resolved: false, summary: { command: 'pwd' } }));
+  Object.assign(api.state, { token: 'token', authSession: { id: 'device', principal: { mode: 'single' } },
+    view: 'chat', currentSession: session, sessionId: session.id, sessions: [session],
+    approvals: new Map(approvals.map(item => [item.approvalId, item])) });
+  const card = index => api.renderTimelineItem(api.state.approvals.get(approvals[index].approvalId));
+  for (const item of approvals.slice(0, 32)) await api.resolveApproval(item.approvalId, 'accept');
+  api.state.approvals.set(approvals[0].approvalId, approvals[0]); // Older projection after reopening.
+  assert.match(card(0), /is-resolved/u);
+  assert.match(card(1), /is-expired[\s\S]*Check approval status/u);
+  assert.match(card(2), /is-uncertain/u);
+  assert.match(card(32), /is-capacity/u);
+
+  const status = (turnId, value, activeTurnId = null) => ({ ...session, activeTurnId, latestTurn: { id: turnId, status: value } });
+  api.syncRuntimeStatusFromSession(status(approvals[0].turnId, 'completed'), { source: 'stale' });
+  assert.match(card(32), /is-capacity/u);
+  summary = status('unrelated_turn', 'completed');
+  await api.refreshCurrentSessionMetadata();
+  assert.match(card(32), /is-capacity/u);
+  summary = status(approvals[2].turnId, 'inProgress', approvals[2].turnId);
+  await api.refreshCurrentSessionMetadata();
+  assert.match(card(2), /is-uncertain/u);
+  assert.match(card(32), /is-capacity/u);
+
+  summary = status(approvals[0].turnId, 'completed');
+  await api.refreshCurrentSessionMetadata();
+  assert.equal(api.state.approvals.get(approvals[0].approvalId).resolved, true);
+  assert.equal(api.state.approvals.get(approvals[0].approvalId).expired, false);
+  assert.match(card(32), /is-pending/u);
+  await api.resolveApproval(approvals[32].approvalId, 'accept');
+  assert.equal(posts.length, 33);
+  assert.equal(posts.filter(path => path.includes('/approval_0/')).length, 1);
+
+  summary = status(approvals[1].turnId, 'completed');
+  await api.refreshCurrentSessionMetadata();
+  assert.match(card(1), /is-expired/u);
+  assert.doesNotMatch(card(1), /Check approval status/u);
+  summary = status(approvals[2].turnId, 'completed');
+  await api.refreshCurrentSessionMetadata();
+  assert.match(card(2), /is-expired/u);
+  assert.doesNotMatch(card(2), /Check approval status/u);
 });
 
 test('auth expiration prevents late session and file responses from restoring logged-out state', async () => {
@@ -18594,8 +19677,147 @@ function createRestoreAuthFetch({ models = [], defaults = null, sessions = [] } 
   };
 }
 
+test('a queued message stays in the composer when durable storage fails or the queue is full', async () => {
+  for (const failure of ['storage', 'capacity']) {
+    const { api, context } = await loadAppHarness();
+    api.state.token = 'token';
+    api.state.authSession = { id: 'auth' };
+    api.state.view = 'chat';
+    api.state.sessionId = 'session_queue';
+    api.state.currentSession = { id: 'session_queue', cwd: '/repo' };
+    api.state.pendingTurn = true;
+    api.state.turnId = 'turn_queue';
+    const previous = [];
+    if (failure === 'storage') {
+      const write = context.localStorage.setItem.bind(context.localStorage);
+      context.localStorage.setItem = (key, value) => {
+        if (key === 'codexWebQueuedMessages') throw new Error('Quota exceeded');
+        write(key, value);
+      };
+    } else {
+      for (let index = 0; index < 20; index++) {
+        api.enqueueQueuedMessage('session_queue', `/goal existing ${index}`);
+        previous.push(`/goal existing ${index}`);
+      }
+    }
+    const text = '/goal Important unsent requirements\n' + 'Preserve the complete original text.\n'.repeat(300);
+    api.state.prompt = text;
+    await api.onComposerSubmit({ preventDefault() {} });
+    assert.equal(api.state.prompt, text);
+    assert.match(api.state.error, /draft is preserved/u);
+    assert.deepEqual(Array.from(api.queuedMessagesForCurrentSession(), item => item.text), previous);
+  }
+});
+
+test('a queued long message exposes its complete literal text without submitting or deleting it', async () => {
+  const { api } = await loadAppHarness();
+  api.state.sessionId = 'session_queue';
+  api.state.currentSession = { id: 'session_queue', cwd: '/repo' };
+  const text = '/goal Requirements\n' + '<script>literal user content</script> & details\n'.repeat(400);
+  const message = api.enqueueQueuedMessage('session_queue', text);
+  api.state.expandedQueuedMessageId = message.id;
+  const html = api.renderChat().innerHTML;
+  assert.match(html, /aria-expanded="true"/u);
+  assert.match(html, /readonly aria-label="Queued message text"/u);
+  assert.ok(html.includes(text.trim().replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')), 'expanded queue must contain the complete escaped message');
+  assert.equal(api.queuedMessagesForCurrentSession()[0].text, text.trim());
+});
+
+test('long direct and queued messages preserve their full body through POST failure and outbox reload', async () => {
+  for (const queued of [false, true]) {
+    const storage = new Map();
+    const bodies = [];
+    const { api } = await loadAppHarness({ storage, fetch: async (path, options) => {
+      assert.equal(path, '/api/sessions/long_message/turns');
+      bodies.push(JSON.parse(options.body));
+      throw new Error('Network response lost');
+    } });
+    api.state.token = 'token';
+    api.state.authSession = { id: 'auth' };
+    api.state.sessionId = 'long_message';
+    api.state.currentSession = { id: 'long_message', cwd: '/repo' };
+    const text = '/goal 完整保留要求\n' + 'A long instruction with all its details.\n'.repeat(500) + 'Final requirement must reach the server.';
+    if (queued) {
+      api.enqueueQueuedMessage('long_message', text);
+      await api.sendNextQueuedMessage('long_message');
+    } else {
+      api.state.prompt = text;
+      await api.onComposerSubmit({ preventDefault() {} });
+    }
+    assert.equal(bodies.length, 1);
+    assert.equal(bodies[0].text, text, 'POST must contain the complete instruction');
+    const saved = [...api.state.submissionOutbox.values()][0];
+    assert.equal(saved.text, text, 'retry state must retain the complete instruction');
+    const reloaded = await loadAppHarness({ storage });
+    assert.equal(reloaded.api.state.submissionOutbox.get(saved.id).text, text, 'reload must preserve the original submission body and identity');
+    if (queued) assert.equal(reloaded.api.state.queuedMessages.get('long_message')[0].text, text);
+  }
+});
+
+test('snapshot replay persists once for a long turn instead of once per historical message', async () => {
+  const { api, context } = await loadAppHarness();
+  api.state.token = 'token';
+  api.state.authSession = { id: 'auth', principal: { mode: 'single', isAdmin: true } };
+  api.state.sessionId = 'session_snapshot';
+  api.state.currentSession = { id: 'session_snapshot', cwd: '/repo' };
+  api.state.pendingTurn = true;
+  api.state.turnId = 'turn_snapshot';
+  const controller = new AbortController();
+  api.state.streamAbortController = controller;
+  const writes = [];
+  const write = context.localStorage.setItem.bind(context.localStorage);
+  context.localStorage.setItem = (key, value) => { writes.push(key); write(key, value); };
+  const events = Array.from({ length: 60 }, (_, index) => ({
+    type: 'assistant.final', turnId: 'turn_snapshot', itemId: `item_${index}`,
+    phase: 'commentary', text: `Message ${index}: ${'complete text '.repeat(100)}`, sequence: index + 1,
+  }));
+  await api.applyTurnStreamControl({ type: 'stream.reset', epoch: 'epoch', snapshot: {
+    complete: true, throughSequence: 60, events,
+  } }, 'turn_snapshot', controller);
+  assert.equal(api.state.timeline.length, 60);
+  assert.deepEqual(Array.from(api.state.timeline, item => item.text), events.map(event => event.text));
+  assert.equal(api.state.lastTurnEventSequence, 60);
+  assert.equal(writes.filter(key => key === 'codexWebTimelineCache').length, 1, 'a replay must publish a single durable timeline checkpoint');
+});
+
+test('a pending live animation frame cannot reveal a partially replayed snapshot', async () => {
+  const frames = [];
+  const duringReplay = [];
+  let context;
+  const harness = await loadAppHarness({
+    requestAnimationFrame: callback => frames.push(callback),
+    setTimeout: (callback, delay) => setTimeout(() => {
+      if (delay === 0) {
+        for (const frame of frames.splice(0)) frame();
+        duringReplay.push(context.document.querySelector('#timeline')?.innerHTML || '');
+        harness.api.render();
+        duringReplay.push(context.document.querySelector('#timeline')?.innerHTML || '');
+      }
+      callback();
+    }, delay),
+  });
+  const { api } = harness;
+  context = harness.context;
+  api.state.token = 'token';
+  api.state.authSession = { id: 'auth' };
+  api.state.view = 'chat';
+  api.state.sessionId = 'snapshot_frame';
+  api.state.currentSession = { id: 'snapshot_frame', cwd: '/repo' };
+  api.state.pendingTurn = true;
+  api.state.turnId = 'snapshot_turn';
+  const controller = new AbortController();
+  api.state.streamAbortController = controller;
+  api.render();
+  api.applyTurnEvent({ type: 'assistant.delta', turnId: 'snapshot_turn', itemId: 'live', delta: 'Existing live output' }, null);
+  const events = Array.from({ length: 60 }, (_, index) => ({ type: 'assistant.final', turnId: 'snapshot_turn', itemId: `snapshot_${index}`, text: `Snapshot message ${index}` }));
+  await api.applyTurnStreamControl({ type: 'stream.reset', snapshot: { complete: true, throughSequence: 60, events } }, 'snapshot_turn', controller);
+  assert.ok(duringReplay.length > 0, 'exercise a browser task while replay is yielding');
+  assert.equal(duringReplay.some(html => html.includes('Snapshot message 0') && !html.includes('Snapshot message 59')), false, 'a scheduled live frame must not publish a partial snapshot');
+  assert.match(context.document.querySelector('#timeline').innerHTML, /Snapshot message 59/u);
+});
+
 async function loadAppHarness(overrides = {}) {
-  const [app, uiCopy, uiKit, attachmentUtils, markdownRenderer, adminUi, sessionPagination, requestContext, draftStore, localization, fileViewer, webhookSettings, sessionRename, networkRecovery, submissionIdentity, submissionDelivery, sessionLoader, sessionReading, adminEditor, adminData, attachmentUpload, timelineReconciliation, timelineModel, lazyFeature, workView, sessionAttention, approvalUi, settingsUi] = await Promise.all([
+  const [app, uiCopy, uiKit, attachmentUtils, markdownRenderer, adminUi, sessionPagination, requestContext, draftStore, localization, fileViewer, webhookSettings, sessionRename, networkRecovery, submissionIdentity, submissionDelivery, sessionLoader, sessionReading, adminEditor, adminData, attachmentUpload, timelineReconciliation, timelineModel, lazyFeature, workView, sessionAttention, approvalUi, settingsUi, sessionHistoryWindow, appSettings] = await Promise.all([
     readFile(appUrl, 'utf8'),
     readFile(uiCopyUrl, 'utf8'),
     readFile(uiKitUrl, 'utf8'),
@@ -18624,6 +19846,8 @@ async function loadAppHarness(overrides = {}) {
     readFile(new URL('../public/session-attention.js', import.meta.url), 'utf8'),
     readFile(new URL('../public/approval-ui.js', import.meta.url), 'utf8'),
     readFile(new URL('../public/settings-ui.js', import.meta.url), 'utf8'),
+    readFile(new URL('../public/session-history-window.js', import.meta.url), 'utf8'),
+    readFile(appSettingsViewUrl, 'utf8'),
   ]);
   const storage = overrides.storage instanceof Map
     ? overrides.storage
@@ -18984,6 +20208,7 @@ async function loadAppHarness(overrides = {}) {
     TextEncoder,
     Blob,
     URL: ContextURL,
+    URLSearchParams,
     Date: overrides.Date || Date,
     ResizeObserver: class ResizeObserver {
       observe() {}
@@ -18994,7 +20219,6 @@ async function loadAppHarness(overrides = {}) {
 ${uiKit}
 ${attachmentUtils}
 ${markdownRenderer}
-${adminUi}
 ${sessionPagination}
 ${requestContext}
 ${draftStore}
@@ -19006,18 +20230,23 @@ ${sessionRename}
 ${sessionAttention}
 ${approvalUi}
 ${settingsUi}
+${appSettings}
 ${networkRecovery}
 ${submissionIdentity}
 ${submissionDelivery}
 ${sessionLoader}
 ${sessionReading}
-${adminEditor}
-${adminData}
 ${attachmentUpload}
 ${timelineReconciliation}
 ${timelineModel}
+${sessionHistoryWindow}
 ${lazyFeature}
+globalThis.CodexWebLazyFeature.loadStylesheet = async () => {};
 ${app}
+appSettingsView = globalThis.CodexWebAppSettingsView.createRenderer(appSettingsContext);
+${adminEditor}
+${adminData}
+${adminUi}
 globalThis.__codexWebTest = {
   applyTurnStreamControl,
   createComposerSubmission,
@@ -19065,14 +20294,20 @@ globalThis.__codexWebTest = {
   renderTimeline: typeof renderTimeline === 'function' ? renderTimeline : null,
   renderComposerStatus: typeof renderComposerStatus === 'function' ? renderComposerStatus : null,
 	  getWorkView,
+  currentWorkDetailsSnapshot,
   renderWorkDetailsDialog: typeof renderWorkDetailsDialog === 'function' ? renderWorkDetailsDialog : null,
 	  mergeAuthoritativeTimelineAuxiliaryEntries: typeof mergeAuthoritativeTimelineAuxiliaryEntries === 'function' ? mergeAuthoritativeTimelineAuxiliaryEntries : null,
-	  handleWorkDetailToggle: typeof handleWorkDetailToggle === 'function' ? handleWorkDetailToggle : null,
-  currentSessionWorkItems: typeof currentSessionWorkItems === 'function' ? currentSessionWorkItems : null,
+  currentSessionWorkItems: () => [...new Set([...state.batches.values()].map(batch => batch.turnId))]
+    .map(turnId => getWorkView().workDetailsItemForTurn({ ...currentWorkDetailsSnapshot(), turnId }))
+    .filter(Boolean),
 	  canViewCurrentWorkDetails: typeof canViewCurrentWorkDetails === 'function' ? canViewCurrentWorkDetails : null,
 	  enforceCurrentWorkDetailsAccess: typeof enforceCurrentWorkDetailsAccess === 'function' ? enforceCurrentWorkDetailsAccess : null,
 	  resolvePendingWorkDetailsPolicy: typeof resolvePendingWorkDetailsPolicy === 'function' ? resolvePendingWorkDetailsPolicy : null,
   refreshChatDynamicUi: typeof refreshChatDynamicUi === 'function' ? refreshChatDynamicUi : null,
+  replaceTimelineEntry,
+  visibleStartIndexForTimeline,
+  jumpToLatestTimeline,
+  handleCommandResult,
   composerStatusLabel: typeof composerStatusLabel === 'function' ? composerStatusLabel : null,
   applyMessageFontSize: typeof applyMessageFontSize === 'function' ? applyMessageFontSize : null,
 	  setMessageFontSize: typeof setMessageFontSize === 'function' ? setMessageFontSize : null,
@@ -19095,6 +20330,7 @@ globalThis.__codexWebTest = {
   refreshSessionsList: typeof refreshSessionsList === 'function' ? refreshSessionsList : null,
   refreshCurrentView: typeof refreshCurrentView === 'function' ? refreshCurrentView : null,
   restoreAuth: typeof restoreAuth === 'function' ? restoreAuth : null,
+  authRestoreFeedback: AUTH_RECOVERY.restoreFeedback,
   loadSharedSessionFromLocation: typeof loadSharedSessionFromLocation === 'function' ? loadSharedSessionFromLocation : null,
   ensureSession: typeof ensureSession === 'function' ? ensureSession : null,
   refreshProjectsList: typeof refreshProjectsList === 'function' ? refreshProjectsList : null,
@@ -19110,6 +20346,10 @@ globalThis.__codexWebTest = {
   getActiveScrollContainer: typeof getActiveScrollContainer === 'function' ? getActiveScrollContainer : null,
   setSessionSortMode: typeof setSessionSortMode === 'function' ? setSessionSortMode : null,
   selectSession: typeof selectSession === 'function' ? selectSession : null,
+  cancelSessionOpen,
+  onStopTurn,
+  resolveApproval,
+  renderStopTurnSettingsControl,
 	  onComposerSubmit: typeof onComposerSubmit === 'function' ? onComposerSubmit : null,
 	  onNewSessionSubmit: typeof onNewSessionSubmit === 'function' ? onNewSessionSubmit : null,
 	  handlePromptKeydown: typeof handlePromptKeydown === 'function' ? handlePromptKeydown : null,
@@ -19147,13 +20387,14 @@ globalThis.__codexWebTest = {
   copyWebhookKey: typeof copyWebhookKey === 'function' ? copyWebhookKey : null,
   webhookEndpointUrl: typeof webhookEndpointUrl === 'function' ? webhookEndpointUrl : null,
   setLoggedOut: typeof setLoggedOut === 'function' ? setLoggedOut : null,
-	  refreshAdminSessions: typeof refreshAdminSessions === 'function' ? refreshAdminSessions : null,
-	  saveAdminProject: typeof saveAdminProject === 'function' ? saveAdminProject : null,
-	  saveAdminRole: typeof saveAdminRole === 'function' ? saveAdminRole : null,
-	  saveAdminUser: typeof saveAdminUser === 'function' ? saveAdminUser : null,
-	  saveAdminUserAccess: typeof saveAdminUserAccess === 'function' ? saveAdminUserAccess : null,
-	  toggleAdminUserEnabled: typeof toggleAdminUserEnabled === 'function' ? toggleAdminUserEnabled : null,
-	  deleteAdminUser: typeof deleteAdminUser === 'function' ? deleteAdminUser : null,
+  restorePromptDraftForSession,
+  refreshAdminSessions: ADMIN_UI.refreshAdminSessions,
+  saveAdminProject: ADMIN_UI.saveAdminProject,
+  saveAdminRole: ADMIN_UI.saveAdminRole,
+  saveAdminUser: ADMIN_UI.saveAdminUser,
+  saveAdminUserAccess: ADMIN_UI.saveAdminUserAccess,
+  toggleAdminUserEnabled: ADMIN_UI.toggleAdminUserEnabled,
+  deleteAdminUser: ADMIN_UI.deleteAdminUser,
 	  applyTheme: typeof applyTheme === 'function' ? applyTheme : null,
 	  applySessionLayout: (layout, options) => UI.applySessionLayout(state, layout, options),
 	  setSessionLayout: typeof setSessionLayout === 'function' ? setSessionLayout : null,
@@ -19447,12 +20688,18 @@ test('history rendering retains empty loading feedback, visible errors, and expl
   await loading;
 });
 
+function renderWorkDetails(api: any, page?: any): string {
+  if (!api.renderWorkDetailsDialog()) return '';
+  return api.getWorkView().renderWorkItem(api.currentWorkDetailsSnapshot(), page);
+}
+
 function hydrateWorkBody(api: any, id: string): string {
-  const list: any = { addEventListener() {}, querySelector: () => null };
-  api.getWorkView().bind(list);
-  const body = { childElementCount: 0, innerHTML: '', dataset: {} };
-  list.workHydrate({ querySelector: () => body, getAttribute: () => id });
-  return body.innerHTML;
+  assert.ok(api.renderWorkDetailsDialog());
+  const view = api.getWorkView();
+  const page = view.projectWindow(api.currentWorkDetailsSnapshot());
+  const detail = page.details.find((entry: { id: string }) => entry.id === id);
+  assert.ok(detail);
+  return view.renderWorkDetailBody(detail);
 }
 
 test('late status calibration cannot overwrite newer retry and resolved-question events', async () => {

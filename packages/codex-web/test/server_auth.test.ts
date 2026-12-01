@@ -955,10 +955,21 @@ test('static root is public', async () => {
     assert.equal(scriptResponse.headers.get('cache-control'), 'no-cache');
 
     assert.ok(script.includes(`const APP_BUILD_ID = '${buildId}';`));
-    for (const name of ['boot-recovery.js', 'approval-ui.js', 'approval-ui.css', 'settings-ui.js', 'settings-ui.css', 'admin-ui.css', 'submission-identity.js', 'timeline-model.js', 'lazy-feature.js']) {
-      if (name === 'admin-ui.css') {
-        assert.ok(script.includes('loadStylesheet(`/admin-ui.css?v=${encodeURIComponent(APP_BUILD_ID)}`)'), 'the lazy stylesheet must use the current build ID');
-        assert.ok(!html.includes('/admin-ui.css'), 'admin styles load when the console opens');
+    for (const name of ['boot-recovery.js', 'approval-ui.js', 'approval-ui.css', 'settings-ui.js', 'settings-ui.css', 'app-settings-view.js', 'admin-ui.js', 'admin-ui.css', 'admin-data.js', 'admin-editor.js', 'message-preview.js', 'session-file-viewer.css', 'submission-identity.js', 'timeline-model.js', 'lazy-feature.js']) {
+      if (name.startsWith('admin-')) {
+        assert.ok(script.includes('const adminAssetVersion = `?v=${encodeURIComponent(APP_BUILD_ID)}`;'));
+        assert.ok(script.includes('/' + name + '${adminAssetVersion}'), `${name} must use the current build ID`);
+        assert.ok(!html.includes('/' + name), `${name} loads when the admin view opens`);
+      } else if (name === 'settings-ui.css' || name === 'app-settings-view.js') {
+        assert.ok(script.includes('const adminAssetVersion = `?v=${encodeURIComponent(APP_BUILD_ID)}`;'));
+        assert.ok(script.includes('/' + name + '${adminAssetVersion}'), `${name} must use the current build ID`);
+        assert.ok(!html.includes('/' + name), `${name} loads when Settings opens`);
+      } else if (name === 'message-preview.js') {
+        assert.ok(script.includes('/message-preview.js?v=${encodeURIComponent(APP_BUILD_ID)}'));
+        assert.ok(!html.includes('/message-preview.js'), 'full cached-message retrieval loads on demand');
+      } else if (name === 'session-file-viewer.css') {
+        assert.ok(script.includes('stylesheet: `/session-file-viewer.css?v=${encodeURIComponent(APP_BUILD_ID)}`'));
+        assert.ok(!html.includes('/session-file-viewer.css'), 'file styles load when a file opens');
       } else {
         assert.ok(html.includes(`/${name}?v=${buildId}`), `${name} must use the current build ID`);
       }

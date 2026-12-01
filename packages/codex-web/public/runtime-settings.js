@@ -1,5 +1,13 @@
 (function installRuntimeSettings(globalObject) {
+const reloadsByOwner = new WeakMap();
 const runtimeChineseCopy = Object.freeze({
+      "Reloading MCP configuration…": "正在重新加载 MCP 配置…",
+      "MCP configuration reloaded.": "已重新加载 MCP 配置。",
+      "Reloading MCP configuration is unavailable on this server.": "此服务器暂不支持重新加载 MCP 配置。",
+      "Could not reload MCP configuration. Try again.": "无法重新加载 MCP 配置。请重试。",
+      "MCP configuration reload timed out. Try again.": "重新加载 MCP 配置超时。请重试。",
+      "Sign in again to reload MCP configuration.": "请重新登录后再加载 MCP 配置。",
+      "You need administrator access to reload MCP configuration.": "需要管理员权限才能重新加载 MCP 配置。",
       "Codex version": "Codex 版本",
       "Web build": "Web 构建版本",
       "Installed CLI": "已安装 CLI",
@@ -33,6 +41,7 @@ const runtimeChineseCopy = Object.freeze({
       "Global activity is unknown": "无法确认全部任务状态",
       "{count} scheduled executions active": "有 {count} 个定时任务执行尚未结束",
       "Active turns": "存在运行中的任务",
+      "Pending session settings writes": "正在保存会话设置",
       "Active goals": "存在活动目标",
       "Pending approvals": "存在待处理审批",
       "Unresolved questions": "存在未完成的问题",
@@ -44,47 +53,95 @@ const runtimeChineseCopy = Object.freeze({
       "Loaded thread active or idle state unconfirmed": "仍有已加载会话运行中，或无法确认其已空闲",
       "; ": "；",
 });
+
+function bindMcpReload(root, { apiFetch, reloadOwner, isCurrent, alive, t }) {
+  const button = root.querySelector('#runtime-reload-button');
+  const status = root.querySelector('#runtime-reload-status');
+  let reload = reloadsByOwner.get(reloadOwner);
+  if (!reload) {
+    reload = { pending: false, message: '', updateView: null };
+    reloadsByOwner.set(reloadOwner, reload);
+  }
+  function render() {
+    if (!alive()) return;
+    button.disabled = reload.pending;
+    if (reload.pending) button.setAttribute('aria-busy', 'true');
+    else button.removeAttribute('aria-busy');
+    status.textContent = t(reload.message);
+  }
+  // During a request keep only the latest mounted view's callback.
+  if (reload.pending) reload.updateView = render;
+  render();
+  button.addEventListener('click', async () => {
+    if (reload.pending || !alive()) return;
+    reload.pending = true;
+    reload.updateView = render;
+    reload.message = 'Reloading MCP configuration…';
+    render();
+    let message = 'Could not reload MCP configuration. Try again.';
+    try {
+      const result = await apiFetch('/api/runtime/reload', { method: 'POST', timeoutMs: 30_000, trackConnection: false });
+      if (result?.mcpServersReloaded === true) message = 'MCP configuration reloaded.';
+      if (result?.mcpServersReloaded === false) message = 'Reloading MCP configuration is unavailable on this server.';
+    } catch (error) {
+      if (error?.name === 'TimeoutError') message = 'MCP configuration reload timed out. Try again.';
+      if (error?.status === 401) message = 'Sign in again to reload MCP configuration.';
+      if (error?.status === 403) message = 'You need administrator access to reload MCP configuration.';
+    } finally {
+      reload.pending = false;
+      const updateView = reload.updateView;
+      reload.updateView = null;
+      if (isCurrent()) {
+        reload.message = message;
+        updateView?.();
+      }
+    }
+  });
+}
+
 // Loaded only when an administrator opens runtime settings. No independent polling.
-function mountRuntimeSettings(root, { apiFetch, identityKey, isCurrent = () => true, t: translate = key => key }) {
+function mountRuntimeSettings(root, { apiFetch, identityKey, reloadOwner, isCurrent = () => true, t: translate = key => key }) {
   const t = (key, values = {}) => {
     const translated = translate(key);
     const text = translated !== key ? translated : document.documentElement.lang === 'zh-CN' ? runtimeChineseCopy[key] || key : key;
     return text.replace(/\{(\w+)\}/g, (_, name) => String(values[name] ?? `{${name}}`));
   };
-  if (root.dataset.runtimeMounted) return;
+  const alive = () => root.isConnected && isCurrent();
+  if (!alive() || root.dataset.runtimeMounted) return;
   root.dataset.runtimeMounted = 'true';
+  bindMcpReload(root, { apiFetch, reloadOwner, isCurrent, alive, t });
+  const versionPanel = root.querySelector('#runtime-version-panel');
   const storageKey = `codex.runtime-maintenance:${identityKey}`;
   let snapshot = null;
   let targetVersion = null;
   let busy = false;
   let pending = null;
   try { pending = JSON.parse(sessionStorage.getItem(storageKey) || 'null'); } catch { /* Storage is optional. */ }
-  const alive = () => root.isConnected && isCurrent();
   const element = (tag, text, className) => { const node = document.createElement(tag); if (text) node.textContent = t(text); if (className) node.className = className; return node; };
   function savePending(value) { pending = value; try { if (value) sessionStorage.setItem(storageKey, JSON.stringify(value)); else sessionStorage.removeItem(storageKey); } catch { /* Keep in-memory uncertainty. */ } }
   function render(message = '') {
     if (!alive()) return;
-    root.replaceChildren();
-    root.append(element('div', 'Codex version', 'settings-section-title'));
+    versionPanel.replaceChildren();
+    versionPanel.append(element('div', 'Codex version', 'settings-section-title'));
     for (const [label, value] of [['Web build', snapshot?.webBuild], ['Installed CLI', snapshot?.installedVersion], ['Running app-server', snapshot?.runningVersion], ['Protocol baseline', snapshot?.protocolVersion]]) {
-      const row = element('div', '', 'settings-action-row'); row.append(element('span', label, 'meta'), element('span', value || 'Unknown')); root.append(row);
+      const row = element('div', '', 'settings-action-row'); row.append(element('span', label, 'meta'), element('span', value || 'Unknown')); versionPanel.append(row);
     }
     const operation = snapshot?.operation;
     const labels = { waiting: 'Waiting for idle', installing: 'Installing pinned version', verifying: 'Checking compatibility', applying: 'Applying installed version', succeeded: 'Running version confirmed', cancelled: 'Reservation cancelled', failed: 'Maintenance failed', outcome_unknown: 'Outcome unknown — inspect versions before another operation' };
     const status = element('p', message || (operation ? `${t(labels[operation.phase] || operation.phase)}${operation.targetVersion ? ` · ${operation.targetVersion}` : ''}` : 'Version information is loaded on demand.'), 'meta');
-    status.setAttribute('role', 'status'); root.append(status);
-    if (operation?.reasons?.length) root.append(element('p', operation.reasons.map(reason => {
+    status.setAttribute('role', 'status'); versionPanel.append(status);
+    if (operation?.reasons?.length) versionPanel.append(element('p', operation.reasons.map(reason => {
       const scheduled = reason.match(/^(\d+) scheduled execution\(s\) active$/);
       return scheduled ? t('{count} scheduled executions active', { count: scheduled[1] }) : t(reason);
     }).join(t('; ')), 'meta'));
     if (operation?.error) {
       const phase = operation.error.match(/^Maintenance (\w+) did not complete\./)?.[1];
-      root.append(element('p', phase ? t('Maintenance did not complete during {phase}. Check the installed and running versions; no automatic retry or rollback.', { phase: t(labels[phase] || phase) }) : t(operation.error), 'meta'));
+      versionPanel.append(element('p', phase ? t('Maintenance did not complete during {phase}. Check the installed and running versions; no automatic retry or rollback.', { phase: t(labels[phase] || phase) }) : t(operation.error), 'meta'));
     }
-    if (snapshot?.limitation) root.append(element('p', snapshot.updateSupported
+    if (snapshot?.limitation) versionPanel.append(element('p', snapshot.updateSupported
       ? 'Updates replace the npm installation after all tasks finish. Compatibility is checked before switching. Automatic rollback is unavailable.'
       : 'This installation cannot be updated here. Update it manually, then apply the installed version.', 'meta'));
-    if (pending && pending.id !== operation?.id) root.append(element('p', 'Previous request delivery is uncertain. Refresh status before attempting another operation.', 'meta'));
+    if (pending && pending.id !== operation?.id) versionPanel.append(element('p', 'Previous request delivery is uncertain. Refresh status before attempting another operation.', 'meta'));
     const actions = element('div', '', 'settings-action-row'); actions.style.flexWrap = 'wrap'; actions.style.gap = '8px';
     const button = (label, action, disabled = false) => { const node = element('button', label, 'ghost compact-button'); node.type = 'button'; node.disabled = busy || disabled; node.addEventListener('click', action); actions.append(node); };
     button('Refresh status', () => void load(false));
@@ -93,7 +150,7 @@ function mountRuntimeSettings(root, { apiFetch, identityKey, isCurrent = () => t
     button('Apply installed when idle', () => void schedule('apply_installed'), !snapshot?.installedVersion || !!active || !!pending);
     if (snapshot?.updateSupported) button(targetVersion ? t('Install {version} when idle', { version: targetVersion }) : 'Check for an update first', () => void schedule('upgrade'), !targetVersion || !!active || !!pending);
     if (operation?.phase === 'waiting') button('Cancel reservation', () => void mutate('/api/runtime/maintenance/cancel', { id: operation.id }));
-    root.append(actions);
+    versionPanel.append(actions);
   }
   async function load(check) {
     if (busy || !alive()) return; busy = true; render();
@@ -125,5 +182,5 @@ function mountRuntimeSettings(root, { apiFetch, identityKey, isCurrent = () => t
   return { refresh: () => load(false) };
 }
 
-globalObject.CodexWebRuntimeSettings = Object.freeze({ mountRuntimeSettings });
+globalObject.CodexWebRuntimeSettings = Object.freeze({ mountRuntimeSettings, createRenderer: () => ({ mountRuntimeSettings }) });
 })(globalThis);

@@ -30,8 +30,8 @@ test('missing and unavailable decisions never fabricate session approval or deni
 
 test('unconfirmed and sending decisions remain disabled; resolved and expired requests have no actions', () => {
   const approval = item(['accept', 'decline', 'acceptForSession']);
-  for (const options of [{ sending: true }, { decisionUncertain: true }]) {
-    const html = ui.render({ ...approval, ...options }, { ...helpers, ...options });
+  for (const phase of ['sending', 'uncertain']) {
+    const html = ui.render(approval, { ...helpers, phase });
     assert.equal((html.match(/ disabled/g) || []).length, 3);
   }
   for (const options of [{ resolved: true }, { expired: true, resolved: true }]) {
@@ -39,6 +39,17 @@ test('unconfirmed and sending decisions remain disabled; resolved and expired re
     assert.doesNotMatch(html, /data-approval-action/);
     assert.match(html, /Review request/);
   }
+});
+
+test('checking keeps one live status and a focusable but guarded action', () => {
+  const approval = item(['accept']);
+  const checking = ui.render(approval, { ...helpers, phase: 'uncertain', checking: true });
+  assert.match(checking, /<article[^>]+aria-busy="true"/);
+  assert.doesNotMatch(checking, /aria-live=/);
+  assert.match(checking, /data-check-approval="id" aria-disabled="true"/);
+  const pending = ui.render(approval, { ...helpers, phase: 'uncertain', checkFeedback: 'Still waiting' });
+  assert.equal((pending.match(/role="status"/g) || []).length, 1);
+  assert.match(pending, /<p role="status">Still waiting<\/p>/);
 });
 
 test('command, paths and permission scope stay complete and HTML escaped', () => {

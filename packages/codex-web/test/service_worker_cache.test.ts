@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
+import { buildPublic, verifyBuiltPublic } from '../scripts/build-public.mjs';
 
 const serviceWorkerUrl = new URL('../public/service-worker.js', import.meta.url);
 const buildId = '__CODEX_WEB_BUILD_ID__';
@@ -21,6 +24,8 @@ test('service worker caches only current versioned assets and leaves version pro
   assert.ok(fetchListener);
 
   await dispatchFetch(fetchListener, `https://codex.test/app.js?v=${buildId}`);
+  await dispatchFetch(fetchListener, `https://codex.test/admin-data.js?v=${buildId}`);
+  await dispatchFetch(fetchListener, `https://codex.test/message-preview.js?v=${buildId}`);
   await dispatchFetch(fetchListener, 'https://codex.test/app.js');
   await dispatchFetch(fetchListener, 'https://codex.test/app.js?version-check=1');
   await dispatchFetch(fetchListener, 'https://codex.test/version.json');
@@ -28,9 +33,11 @@ test('service worker caches only current versioned assets and leaves version pro
 
   assert.deepEqual(networkRequests, [
     `https://codex.test/app.js?v=${buildId}`,
+    `https://codex.test/admin-data.js?v=${buildId}`,
+    `https://codex.test/message-preview.js?v=${buildId}`,
     'https://codex.test/app.js',
   ]);
-  assert.deepEqual(cacheWrites, [`https://codex.test/app.js?v=${buildId}`]);
+  assert.deepEqual(cacheWrites, [`https://codex.test/app.js?v=${buildId}`, `https://codex.test/admin-data.js?v=${buildId}`, `https://codex.test/message-preview.js?v=${buildId}`]);
 });
 
 test('service worker independently precaches only critical shell assets', async () => {
@@ -47,20 +54,71 @@ test('service worker independently precaches only critical shell assets', async 
   assert.ok(precached.includes('/'));
   assert.ok(precached.includes(`/app.js?v=${buildId}`));
   assert.ok(precached.includes(`/styles.css?v=${buildId}`));
-  for (const asset of ['boot-recovery.js', 'approval-ui.js', 'approval-ui.css', 'settings-ui.js', 'settings-ui.css', 'admin-ui.css', 'submission-identity.js', 'timeline-model.js', 'lazy-feature.js', 'session-file-viewer.js', 'webhook-settings.js']) {
+  for (const asset of ['boot-recovery.js', 'approval-ui.js', 'approval-ui.css', 'settings-ui.js', 'settings-ui.css', 'app-settings-view.js', 'admin-ui.css', 'submission-identity.js', 'timeline-model.js', 'lazy-feature.js', 'session-file-viewer.js', 'session-file-viewer.css', 'webhook-settings.js']) {
     assert.ok(precached.includes(`/${asset}?v=${buildId}`), `${asset} must participate in complete-shell updates`);
   }
   assert.ok(precached.includes(`/ui-kit.js?v=${buildId}`));
   assert.ok(precached.includes(`/ui-copy.js?v=${buildId}`));
   assert.ok(precached.includes(`/attachment-utils.js?v=${buildId}`));
   assert.ok(precached.includes(`/markdown-renderer.js?v=${buildId}`));
-  assert.ok(!precached.includes(`/admin-ui.js?v=${buildId}`));
+  for (const asset of ['admin-ui.js', 'admin-data.js', 'admin-editor.js', 'message-preview.js']) {
+    assert.ok(!precached.includes(`/${asset}?v=${buildId}`), `optional ${asset} is cached on use`);
+  }
   assert.ok(precached.includes(`/request-context.js?v=${buildId}`));
   assert.ok(precached.includes(`/draft-store.js?v=${buildId}`));
   assert.ok(precached.includes(`/session-pagination.js?v=${buildId}`));
   assert.ok(!precached.includes('/manifest.webmanifest'));
   assert.ok(!precached.includes(`/icon-192.png?v=${buildId}`));
   assert.ok(!precached.includes('/version.json'));
+});
+
+test('a built worker requires its bundled script and retains the previous page during a partial update', async t => {
+  const outdir = await mkdtemp(path.join(tmpdir(), 'codex-web-worker-bundle-'));
+  t.after(() => rm(outdir, { recursive: true, force: true }));
+  await buildPublic({ outdir });
+  const { startupBundle } = await verifyBuiltPublic({ outdir });
+  const worker = await readFile(path.join(outdir, 'service-worker.js'), 'utf8');
+  const index = await readFile(path.join(outdir, 'index.html'), 'utf8');
+  const listeners = new Map<string, (event: any) => void>();
+  const precached: string[] = [];
+  const deletedCaches: string[] = [];
+  const previousId = 'previous-complete';
+  const previousCache = `codex-web-static-${previousId}`;
+  const assetUrls = (html: string) => [...html.matchAll(/<(?:script|link)\b[^>]*(?:src|href)="(\/[^"?]+\.(?:js|css)\?[^"]*)"/giu)].map(match => match[1]);
+  const previousIndex = (await readFile(new URL('../public/index.html', import.meta.url), 'utf8')).replaceAll(buildId, previousId);
+  const cacheContents = new Map<string, Map<string, Response>>([
+    [previousCache, new Map(['/', ...assetUrls(previousIndex)].map(asset => [
+      new URL(asset, 'https://codex.test').toString(),
+      new Response(asset === '/' ? previousIndex : 'previous asset'),
+    ]))],
+  ]);
+  const bundleUrl = `/boot-dependencies.js?v=${buildId}`;
+  const context = createServiceWorkerContext({
+    listeners, cacheContents, deletedCaches, precached,
+    precacheFailuresRemaining: new Map([[bundleUrl, 2]]),
+  });
+  context.fetch = async () => { throw new Error('offline navigation'); };
+  vm.runInNewContext(worker, context);
+  const install = listeners.get('install');
+  const activate = listeners.get('activate');
+  const fetchListener = listeners.get('fetch');
+  assert.ok(install && activate && fetchListener);
+  await dispatchLifecycle(install);
+  await dispatchLifecycle(activate);
+  for (const asset of assetUrls(index)) assert.ok(precached.includes(asset), asset);
+  for (const file of startupBundle.inputs) {
+    assert.ok(!precached.includes(`/${file}?v=${buildId}`), `${file} is inside the bundle`);
+  }
+  for (const file of ['app-settings-view.js', 'settings-ui.css']) {
+    assert.ok(precached.includes(`/${file}?v=${buildId}`), `first offline Settings open requires ${file}`);
+  }
+  assert.deepEqual(deletedCaches, []);
+  const shell = await dispatchFetch(fetchListener, 'https://codex.test/', 'navigate');
+  assert.equal(await (shell as Response).text(), previousIndex);
+  const oldScript = await dispatchFetch(fetchListener, `https://codex.test/ui-kit.js?v=${previousId}`);
+  assert.equal(await (oldScript as Response).text(), 'previous asset');
+  await dispatchLifecycle(activate);
+  assert.deepEqual(deletedCaches, [previousCache]);
 });
 
 test('one failed critical precache does not prevent service worker installation', async () => {

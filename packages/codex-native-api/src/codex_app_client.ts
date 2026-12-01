@@ -411,6 +411,18 @@ interface CodexAppClientOptions {
   turnPollNow?: () => number;
 }
 
+interface ThreadExecutionSettings {
+  cwd?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  serviceTier?: string | null;
+  personality?: string | null;
+  sandboxMode?: string;
+  approvalPolicy?: string;
+  collaborationMode?: string;
+  developerInstructions?: string;
+}
+
 export interface CodexTextTurnInput {
   type: 'text';
   text: string;
@@ -737,6 +749,7 @@ export class CodexAppClient extends EventEmitter {
   }): Promise<ProviderConfigDefaults> {
     const result: any = await this.request('thread/resume', {
       threadId,
+      excludeTurns: true,
       cwd: null,
       approvalPolicy: approvalPolicy === null ? null : wireEnum(approvalPolicy, ['untrusted', 'on-request', 'never'] as const, 'approval policy'),
       baseInstructions: null,
@@ -814,6 +827,7 @@ export class CodexAppClient extends EventEmitter {
     origin,
     objective = null,
     status = 'active',
+    turnSettings,
     onGoalUpdated = null,
     onProgress = null,
     onWorkEvent = null,
@@ -825,6 +839,7 @@ export class CodexAppClient extends EventEmitter {
     origin?: 'user' | 'automatic';
     objective?: string | null;
     status?: string | null;
+    turnSettings?: ThreadExecutionSettings;
     onGoalUpdated?: ((goal: ProviderThreadGoal | null) => Promise<void> | void) | null;
     onProgress?: ((progress: ProviderTurnProgress) => Promise<void> | void) | null;
     onWorkEvent?: ((event: ProviderTurnWorkEvent) => Promise<void> | void) | null;
@@ -832,6 +847,10 @@ export class CodexAppClient extends EventEmitter {
     onApprovalRequest?: ((request: ProviderApprovalRequest) => Promise<void> | void) | null;
     timeoutMs?: number;
   }): Promise<{ goal: ProviderThreadGoal | null; turn: ProviderTurnResult }> {
+    // Goal turns are started by app-server, so there is no turn/start on which
+    // to attach overrides. Set the thread defaults before activating the goal;
+    // subsequent automatic continuations inherit the same settings.
+    if (turnSettings) await this.updateThreadExecutionSettings(threadId, turnSettings);
     const stderrBaseline = this.childStderrSequence;
     const earlyEventCapture = beginEarlyTurnEventCapture(this, threadId);
     const autoStartedTurnPromise = this.captureNextTurnStartedForThread(threadId, 5_000);
@@ -881,6 +900,29 @@ export class CodexAppClient extends EventEmitter {
     } finally {
       stopEarlyTurnEventCapture(this, earlyEventCapture);
     }
+  }
+
+  private async updateThreadExecutionSettings(threadId: string, settings: ThreadExecutionSettings): Promise<void> {
+    const remembered = this.threadConfigDefaults.get(threadId);
+    const model = normalizeNullableString(settings.model) ?? remembered?.model ?? null;
+    const effort = normalizeNullableString(settings.effort)
+      ?? (settings.model && settings.model !== remembered?.model ? null : remembered?.reasoningEffort ?? null);
+    if (!model) throw new Error('Codex did not return an effective model for thread/settings/update');
+    await this.request('thread/settings/update', {
+      threadId,
+      cwd: settings.cwd ?? null,
+      model,
+      effort,
+      serviceTier: settings.serviceTier ?? null,
+      personality: settings.personality == null ? null : wireEnum(settings.personality, ['none', 'friendly', 'pragmatic'] as const, 'personality'),
+      approvalPolicy: wireEnum(settings.approvalPolicy ?? 'on-request', ['untrusted', 'on-request', 'never'] as const, 'approval policy'),
+      sandboxPolicy: mapSandboxPolicy(settings.sandboxMode ?? 'workspace-write'),
+      collaborationMode: serializeCollaborationMode({
+        collaborationMode: settings.collaborationMode ?? 'default', model, effort,
+        developerInstructions: settings.developerInstructions ?? '',
+      }),
+    }, { timeoutMs: 15_000 });
+    this.threadConfigDefaults.set(threadId, { model, reasoningEffort: effort });
   }
 
   async clearThreadGoal(threadId: string, origin?: 'user' | 'automatic'): Promise<boolean> {

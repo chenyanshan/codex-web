@@ -106,10 +106,11 @@ test('the five product themes keep the specified surface palette', async () => {
 });
 
 test('theme registries, browser chrome colors, and picker previews stay in sync', async () => {
-  const [css, app, themeInit] = await Promise.all([
+  const [css, app, themeInit, settingsCss] = await Promise.all([
     readFile(stylesUrl, 'utf8'),
     readFile(appUrl, 'utf8'),
     readFile(themeInitUrl, 'utf8'),
+    readFile(new URL('../public/settings-ui.css', import.meta.url), 'utf8'),
   ]);
   const expectedIds = [...paletteSelectors.keys()];
   const appThemes = [...app.matchAll(
@@ -127,14 +128,17 @@ test('theme registries, browser chrome colors, and picker previews stay in sync'
     assert.ok(selector);
     assert.equal(parseThemeTokens(css, selector).bg, theme.chromeColor);
     assert.ok(
-      css.includes(`.theme-option[data-app-theme="${theme.id}"] {`),
+      settingsCss.includes(`.theme-option[data-app-theme="${theme.id}"] {`),
       `${theme.id} is missing its picker preview`,
     );
   }
 });
 
 test('retro keeps dividers quiet while controls retain a visible boundary', async () => {
-  const css = await readFile(stylesUrl, 'utf8');
+  const [css, settingsCss] = await Promise.all([
+    readFile(stylesUrl, 'utf8'),
+    readFile(new URL('../public/settings-ui.css', import.meta.url), 'utf8'),
+  ]);
   const retro = parseThemeTokens(css, ':root');
 
   assert.equal(retro.border, '#e8decc');
@@ -142,8 +146,8 @@ test('retro keeps dividers quiet while controls retain a visible boundary', asyn
   assert.ok(contrastRatio(retro.border, retro.panel) < 2);
   assert.ok(contrastRatio(resolveThemeToken(retro, 'control-border'), retro.panel) >= 3);
   assert.match(css, /button,\s*select,\s*input,\s*textarea\s*\{[^}]*border:\s*1px solid var\(--control-border\);/su);
-  assert.match(css, /\.theme-option\s*\{[^}]*border:\s*1px solid var\(--control-border\);/su);
-  assert.match(css, /\.theme-option\[data-app-theme="retro"\]\s*\{[^}]*--preview-border:\s*#e8decc;/su);
+  assert.match(settingsCss, /\.theme-option\s*\{[^}]*border:\s*1px solid var\(--control-border\);/su);
+  assert.match(settingsCss, /\.theme-option\[data-app-theme="retro"\]\s*\{[^}]*--preview-border:\s*#e8decc;/su);
 });
 
 test('specialized focus styling follows each theme accent', async () => {
@@ -195,10 +199,13 @@ test('pre-style theme initialization restores saved themes and defaults to fresh
 });
 
 test('theme picker and thread settings use stable responsive grids', async () => {
-  const css = await readFile(stylesUrl, 'utf8');
+  const [css, settingsCss] = await Promise.all([
+    readFile(stylesUrl, 'utf8'),
+    readFile(new URL('../public/settings-ui.css', import.meta.url), 'utf8'),
+  ]);
 
-  assert.match(css, /\.theme-picker\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\);/su);
-  assert.match(css, /@media \(max-width:\s*420px\)\s*\{[\s\S]*?\.theme-picker\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);/su);
+  assert.match(settingsCss, /\.theme-picker\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\);/su);
+  assert.match(settingsCss, /@media \(max-width:\s*420px\)\s*\{[\s\S]*?\.theme-picker\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);/su);
   assert.match(css, /\.thread-settings-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);/su);
   assert.match(css, /@media \(max-width:\s*420px\)\s*\{[\s\S]*?\.thread-settings-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/su);
 });

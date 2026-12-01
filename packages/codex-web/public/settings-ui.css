@@ -1,13 +1,285 @@
-/* Scoped settings shell; the conversation and session-settings drawer retain their own layout. */
-.settings-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 35;
-  display: grid;
-  place-items: center;
-  padding: 28px;
-  background: var(--overlay);
+/* Website settings styles load together before the settings controls are shown. */
+.app-settings-page {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px;
 }
+
+.app-settings-page {
+  display: grid;
+  gap: 0;
+  align-content: start;
+}
+
+.app-settings-page > .settings-section {
+  gap: 12px;
+  padding: 14px 4px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+}
+
+.app-settings-page > .settings-section:first-child {
+  padding-top: 4px;
+}
+
+.app-settings-page > .settings-section:last-child {
+  border-bottom: 0;
+}
+
+.settings-field {
+  display: grid;
+  gap: 6px;
+}
+
+.settings-field + .settings-field {
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+
+.settings-field-label {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.webhook-settings-section,
+.webhook-settings-details,
+.webhook-settings-field,
+.webhook-toggle-copy {
+  min-width: 0;
+}
+
+.webhook-toggle-copy {
+  display: grid;
+  gap: 3px;
+}
+
+.webhook-toggle-row > input[type="checkbox"] {
+  flex: 0 0 auto;
+}
+
+.webhook-settings-details {
+  display: grid;
+  gap: 0;
+}
+
+.webhook-value-row {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.webhook-key-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.webhook-value-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  letter-spacing: 0;
+}
+
+.webhook-settings-error {
+  color: var(--danger);
+}
+
+.webhook-secret-input {
+  background: var(--bg);
+  color: var(--text);
+}
+
+.theme-picker {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.theme-option {
+  min-width: 0;
+  min-height: 56px;
+  padding: 6px;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--control-border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--muted);
+  text-align: left;
+}
+
+.theme-option[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--accent) 72%, var(--border));
+  background: color-mix(in srgb, var(--accent) 10%, var(--panel));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--text);
+}
+
+.theme-option-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.2;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.theme-swatch {
+  width: 28px;
+  height: 28px;
+  padding: 4px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 7px;
+  align-items: end;
+  gap: 3px;
+  overflow: hidden;
+  border: 1px solid var(--preview-border);
+  border-radius: 6px;
+  background: var(--preview-bg);
+}
+
+.theme-swatch-surface {
+  height: 15px;
+  border-radius: 2px;
+  background: var(--preview-panel);
+}
+
+.theme-swatch-accent {
+  height: 9px;
+  border-radius: 2px;
+  background: var(--preview-accent);
+}
+
+.theme-option[data-app-theme="retro"] {
+  --preview-bg: #fcf9f2;
+  --preview-panel: #ffffff;
+  --preview-border: #e8decc;
+  --preview-accent: #d97757;
+}
+
+.theme-option[data-app-theme="fresh-light"] {
+  --preview-bg: #f4f5f7;
+  --preview-panel: #ffffff;
+  --preview-border: #e5e7eb;
+  --preview-accent: #10b981;
+}
+
+.theme-option[data-app-theme="dark-gold"] {
+  --preview-bg: #18181a;
+  --preview-panel: #202022;
+  --preview-border: #3f3f46;
+  --preview-accent: #eab308;
+}
+
+.theme-option[data-app-theme="oled-black"] {
+  --preview-bg: #000000;
+  --preview-panel: #151515;
+  --preview-border: #27272a;
+  --preview-accent: #ffffff;
+}
+
+.theme-option[data-app-theme="terminal"] {
+  --preview-bg: #11151a;
+  --preview-panel: #30353b;
+  --preview-border: #626b75;
+  --preview-accent: #20c5c9;
+}
+
+.message-size-toggle {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.session-layout-toggle {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.auth-devices { list-style: none; padding: 0; margin: 0; }
+.auth-devices li { display: flex; gap: 8px; justify-content: space-between; padding-block: 8px; border-bottom: 1px solid var(--border); }
+.auth-devices small { display: block; color: var(--muted); }
+
+@media (max-width: 420px) {
+  .theme-picker {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 360px) {
+  .webhook-value-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .webhook-value-row > .compact-button,
+  .webhook-key-actions {
+    width: 100%;
+  }
+
+  .webhook-key-actions .compact-button {
+    flex: 1 1 0;
+  }
+
+  .theme-option {
+    grid-template-columns: 24px minmax(0, 1fr);
+    gap: 4px;
+  }
+
+  .theme-swatch {
+    width: 24px;
+    height: 24px;
+  }
+
+  .theme-option-name {
+    font-size: 11px;
+  }
+}
+
+@media (min-width: 980px) and (orientation: landscape) and (hover: hover) and (pointer: fine) {
+  .desktop-settings-panel {
+    position: absolute;
+    left: 18px;
+    bottom: 18px;
+    z-index: 30;
+    width: min(460px, calc(100vw - 36px));
+    max-height: calc(100dvh - 36px);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--panel);
+    box-shadow: var(--shadow);
+  }
+
+  .desktop-panel-header {
+    padding: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .desktop-panel-header h2 {
+    margin: 0;
+    font-size: 15px;
+  }
+
+  .desktop-settings-body {
+    padding: 12px;
+  }
+}
+
 .settings-modal-backdrop .desktop-settings-panel {
   position: relative;
   inset: auto;
@@ -56,7 +328,5 @@
 
 
 .settings-mobile-screen { background: color-mix(in srgb, var(--bg) 96%, var(--panel)); }
-.settings-global-header { padding: calc(env(safe-area-inset-top, 0px) + 8px) max(12px, env(safe-area-inset-right, 0px)) 8px max(12px, env(safe-area-inset-left, 0px)); flex: 0 0 auto; }
-.settings-global-header h2 { margin: 0; font-size: 13px; font-weight: 700; }
 .settings-content .thread-settings-grid { display: block; }
 .settings-content .settings-option-row .toggle { width: 100%; border: 0; background: var(--panel-2); }

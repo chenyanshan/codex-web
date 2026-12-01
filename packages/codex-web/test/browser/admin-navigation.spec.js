@@ -75,7 +75,7 @@ test('admin session list keeps its width and scroll position when opening and sw
     const list = page.locator('.admin-content');
     await expect(page.locator('.admin-observed-panel.is-empty')).toBeVisible();
     const before = await list.boundingBox();
-    expect(before.width).toBe(360);
+    expect(before.width).toBe(400);
     await page.locator(`[data-admin-session-id="${sessions[0].id}"]`).click();
     await expect(page.locator('[data-timeline-id="audit_0"]')).toBeInViewport();
     expect((await list.boundingBox()).width).toBe(before.width);
