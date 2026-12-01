@@ -39,20 +39,85 @@ async function connectionHarness(overrides: Record<string, any> = {}) {
   return { connection, state };
 }
 
+test('connection presentation separates transient sync, prolonged delay and offline without changing execution', async () => {
+  let now = 1000;
+  const navigator = { onLine: true };
+  const api = await network({ Date: { now: () => now }, navigator });
+  const state: any = { sessionId: 'session_1', pendingTurn: true, turnId: 'turn_1', streamConnection: 'connected' };
+  const connection = api.createConnectionState({ state, owner: () => 'user', changed() {},
+    request: async () => ({}), canCheck: () => true, recover: async () => false });
+  connection.failed('api:/api/sessions/session_1/status', { status: 502 });
+  assert.equal(connection.label(), 'Syncing');
+  assert.equal(connection.presentation().tone, 'muted');
+  assert.equal(connection.presentation().detail, 'HTTP 502');
+  now += 29000;
+  connection.failed('api:/api/sessions/session_1/status', { status: 503 });
+  assert.equal(connection.label(), 'Syncing');
+  now += 1000;
+  assert.equal(connection.label(), 'Sync delayed', 'repeat failures do not restart the grace period');
+  assert.equal(connection.presentation().tone, 'warn');
+  await connection.check();
+  assert.equal(connection.label(), 'Sync delayed', 'health alone cannot clear delayed session synchronization');
+  navigator.onLine = false;
+  assert.equal(connection.label(), 'Network offline');
+  assert.equal(state.pendingTurn, true);
+  assert.equal(state.turnId, 'turn_1');
+  navigator.onLine = true;
+  connection.succeeded('api:/api/sessions/session_1/status', connection.ticket());
+  assert.equal(connection.label(), '');
+  connection.failed('api:/api/sessions/session_1/status', { status: 502 });
+  assert.equal(connection.presentation().tone, 'muted', 'a new outage starts a new grace period');
+});
+
+test('EOF, handshake and observation recovery use the same neutral sync feedback', async () => {
+  let now = 0;
+  const api = await network({ Date: { now: () => now } });
+  const state: any = { sessionId: 'one', pendingTurn: true, turnId: 'turn', streamConnection: 'reconnecting' };
+  const connection = api.createConnectionState({ state, owner: () => 'user', changed() {} });
+  assert.equal(connection.label(), 'Syncing');
+  state.streamConnection = 'connecting';
+  now = 31000;
+  assert.equal(connection.label(), 'Sync delayed');
+  state.streamConnection = 'connected';
+  assert.equal(connection.label(), '');
+  state.currentSession = { turnActivity: { turnId: 'turn', observation: 'disconnected' } };
+  assert.equal(connection.label(), 'Syncing');
+  state.currentSession.turnActivity.turnId = 'obsolete';
+  assert.equal(connection.label(), '');
+  state.pendingTurn = false;
+  state.streamConnection = 'reconnecting';
+  assert.equal(connection.label(), '', 'a finished turn does not need a stream');
+});
+
+test('other session and auxiliary API failures do not label the current session as disconnected', async () => {
+  const state: any = { sessionId: 'one.+', pendingTurn: true };
+  const { connection } = await connectionHarness({ state });
+  for (const scope of ['api:/api/models', 'api:/api/sessions/other/status', 'api:/api/sessions/one.+/attachments']) {
+    connection.failed(scope, { status: 503 });
+  }
+  assert.equal(connection.label(), '');
+  connection.failed('api:/api/sessions/one.%2B/status', { status: 502 });
+  assert.equal(connection.label(), 'Syncing');
+  assert.equal(connection.presentation().detail, 'HTTP 502');
+  connection.failed('stream', { status: 504 });
+  state.sessionId = 'new';
+  assert.equal(connection.label(), '', 'the previous session stream failure does not follow navigation');
+});
+
 test('connection failures retain HTTP codes across unrelated successes and ignore obsolete successes', async () => {
   const { connection, state } = await connectionHarness();
   const earlier = connection.ticket();
   connection.failed('status', { status: 502, message: 'HTTP 502' }, earlier);
   connection.succeeded('models', connection.ticket());
   connection.succeeded('status', earlier);
-  assert.match(connection.label(), /HTTP 502.*Reconnecting/u);
+  assert.match(connection.presentation().detail, /HTTP 502/u);
   connection.failed('files', { status: 503 });
   connection.failed('status', { status: 504, message: 'HTTP 504' });
-  assert.match(connection.label(), /HTTP 504/u, 'the newest failure wins even when an existing scope is updated');
+  assert.match(connection.presentation().detail, /HTTP 504/u, 'the newest failure wins even when an existing scope is updated');
   state.error = 'HTTP 504';
   connection.succeeded('status', connection.ticket());
   assert.equal(state.error, '');
-  assert.match(connection.label(), /HTTP 503/u);
+  assert.match(connection.presentation().detail, /HTTP 503/u);
   connection.succeeded('files', connection.ticket());
   assert.equal(connection.label(), '');
   for (const error of [{ name: 'AbortError', message: 'Request cancelled' }, { status: 401 }, { status: 403 }]) connection.failed('status', error);
@@ -66,10 +131,10 @@ test('recovery requires a confirmed session and keeps an active stream failure u
   connection.failed('stream', { status: 502, message: 'HTTP 502' });
   connection.failed('status', { status: 502, message: 'HTTP 502' });
   await connection.check();
-  assert.match(connection.label(), /HTTP 502/u);
+  assert.match(connection.presentation().detail, /HTTP 502/u);
   confirmed = true;
   await connection.check();
-  assert.match(connection.label(), /HTTP 502/u, 'an available API does not prove the active stream recovered');
+  assert.match(connection.presentation().detail, /HTTP 502/u, 'an available API does not prove the active stream recovered');
   assert.equal(state.pendingTurn, true);
   connection.succeeded('stream', connection.ticket());
   assert.equal(connection.label(), '');
@@ -89,13 +154,13 @@ test('a verified recovery rejects old failures but preserves new failures arrivi
   assert.equal(connection.check(), recovering, 'concurrent checks share one probe');
   connection.failed('files', { status: 503 });
   resolveHealth(); await recovering;
-  assert.match(connection.label(), /HTTP 503/u);
+  assert.match(connection.presentation().detail, /HTTP 503/u);
   const confirmed = connection.check(); resolveHealth(); await confirmed;
   assert.equal(connection.label(), '');
   connection.failed('status', { status: 502 }, stale);
   assert.equal(connection.label(), '');
   connection.failed('status', { status: 504 }, connection.ticket());
-  assert.match(connection.label(), /HTTP 504/u);
+  assert.match(connection.presentation().detail, /HTTP 504/u);
 });
 
 test('changing accounts isolates failure state and never waits for the old account probe', async () => {
@@ -111,7 +176,7 @@ test('changing accounts isolates failure state and never waits for the old accou
   const newProbe = connection.check();
   assert.equal(probes.length, 2);
   probes[0](); await oldProbe;
-  assert.match(connection.label(), /HTTP 504/u);
+  assert.match(connection.presentation().detail, /HTTP 504/u);
   probes[1](); await newProbe;
   connection.failed('status', { status: 502 }, oldTicket);
   assert.equal(connection.label(), '');
@@ -132,7 +197,7 @@ test('automatic probes back off after partial recovery without delaying a manual
   now = 999;
   await connection.check({ automatic: true });
   assert.equal(probes, 1);
-  assert.match(connection.label(), /HTTP 503/u);
+  assert.match(connection.presentation().detail, /HTTP 503/u);
   now = 1000;
   await connection.check({ automatic: true });
   now = 2999;

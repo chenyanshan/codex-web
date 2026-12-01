@@ -4226,12 +4226,12 @@ test('message input uses a roomy wrapped editor and keeps bounded auto-growth', 
   assert.doesNotMatch(styles, /\.composer\.is-expanded \.compact-composer-row textarea\s*\{[^}]*max-height:\s*min\(72dvh,\s*560px\);/su);
 });
 
-test('message input focus uses themed outline instead of browser default blue ring', async () => {
+test('message input retains its caret and keyboard affordance without a colored border', async () => {
   const styles = await readFile(stylesUrl, 'utf8');
 
   assert.match(styles, /\.composer textarea:focus\s*\{[^}]*outline:\s*none;/su);
   assert.match(styles, /\.composer textarea:focus\s*\{[^}]*border-color:\s*transparent;/su);
-  assert.match(styles, /\.composer:focus-within\s*\{[^}]*border-color:\s*var\(--focus\);/su);
+  assert.match(styles, /\.composer:focus-within\s*\{[^}]*border-color:\s*transparent;/su);
   assert.doesNotMatch(styles, /\.composer:focus-within\s*\{[^}]*0 0 0 3px color-mix\(in srgb,\s*var\(--accent\)/su);
   assert.doesNotMatch(styles, /\.composer textarea:focus-visible\s*\{[^}]*outline:\s*2px/su);
   assert.match(styles, /\.message-editor-shell\.is-expanded textarea:focus\s*\{[^}]*box-shadow:\s*none;/su);
@@ -4257,12 +4257,12 @@ test('chat surfaces use soft elevation and preserve asymmetric message corners',
   assert.match(styles, /\.message-card\.assistant\s*\{[^}]*border-top-left-radius:\s*4px;/su);
   assert.match(styles, /\.message-card\.user\s*\{[^}]*border-top-right-radius:\s*4px;/su);
   assert.match(styles, /\.message-card \.message-text,\s*\.message-card \.markdown-body\s*\{[^}]*line-height:\s*1\.6;/su);
-  assert.match(styles, /\.composer\s*\{[^}]*border:\s*1px solid var\(--border-strong\);/su);
+  assert.match(styles, /\.composer\s*\{[^}]*border:\s*1px solid transparent;/su);
   assert.match(styles, /\.composer\.ring-theme\s*\{[^}]*box-shadow:\s*0 0 0 1px color-mix\(in srgb,\s*var\(--border\) 52%,\s*transparent\)/su);
   assert.match(styles, /\.message-card\.user\s*\{[^}]*background:\s*var\(--bg-user-shared\);/su);
   assert.match(styles, /\.message-card\.user\s*\{[^}]*color:\s*var\(--text-user\);/su);
-  assert.match(styles, /\.composer\s*\{[^}]*background:\s*var\(--panel\);/su);
-  assert.match(styles, /\.composer:focus-within\s*\{[^}]*border-color:\s*var\(--focus\);/su);
+  assert.match(styles, /\.composer\s*\{[^}]*background:\s*var\(--bg-user-shared\);/su);
+  assert.match(styles, /\.composer:focus-within\s*\{[^}]*border-color:\s*transparent;/su);
   assert.match(styles, /\.composer textarea\s*\{[^}]*font-size:\s*16px;/su);
   assert.match(styles, /\.composer textarea\s*\{[^}]*line-height:\s*1\.6;/su);
   assert.match(styles, /\.composer\s*\{[^}]*border-radius:\s*32px;/su);
@@ -4885,18 +4885,29 @@ test('composer steers an active turn instead of queueing and interrupting it', a
   assert.doesNotMatch(html, /class="queued-message-row"|data-queued-message-id=/u);
 });
 
-test('composer queues active-turn messages when steer is unsupported without interrupting', async () => {
+test('rejected active-turn input stays in the conversation and retries with the same identity', async () => {
   const cases = [
     { field: 'error', code: 'active_turn_not_steerable' },
     { field: 'code', code: 'activeTurnNotSteerable' },
+    { field: 'error', code: 'turn_conflict' },
+    { field: 'receipt', code: 'active_turn_not_steerable' },
   ];
 
   for (const testCase of cases) {
     const fetchCalls = [];
+    let accept = false;
     const { api } = await loadAppHarness({
       fetch: async (path, options = {}) => {
         fetchCalls.push({ path, options });
         if (path === '/api/sessions/session_1/turns') {
+          const body = JSON.parse(options.body);
+          if (accept) return { ok: true, status: 202, json: async () => ({
+            submission: { id: body.submissionId, status: 'submitted', sessionId: 'session_1', turnId: 'turn_1' },
+          }) };
+          if (testCase.field === 'receipt') return { ok: true, status: 200, json: async () => ({
+            submission: { id: body.submissionId, status: 'failed', sessionId: 'session_1',
+              error: { code: testCase.code, message: 'Not steerable yet', retryable: true } },
+          }) };
           return {
             ok: false,
             status: 409,
@@ -4927,12 +4938,83 @@ test('composer queues active-turn messages when steer is unsupported without int
     assert.equal(api.state.pendingTurn, true);
     assert.equal(api.state.turnId, 'turn_1');
     assert.equal(api.state.prompt, '');
-    assert.equal(
-      JSON.stringify(api.queuedMessagesForCurrentSession().map((item) => item.text)),
-      JSON.stringify([`Wait for ${testCase.code}`]),
-    );
-    assert.equal(api.state.timeline.some((item) => item.text === `Wait for ${testCase.code}`), false);
+    assert.equal(api.queuedMessagesForCurrentSession().length, 0);
+    assert.equal(api.state.timeline.filter((item) => item.text === `Wait for ${testCase.code}`).length, 1);
+    const [entry] = [...api.state.submissionOutbox.values()];
+    assert.equal(entry.manualRetryRequired, true);
+    assert.equal(entry.outcomeKnown, true);
+    assert.equal(entry.retryable, true);
+    assert.equal(entry.status, 'failed');
+    assert.match(api.renderChat().innerHTML, /Could not add to the current turn/u);
+    assert.doesNotMatch(api.renderChat().innerHTML, /queued-message-row|composer-error/u);
+    await api.drainSubmissionOutbox({ force: true });
+    assert.equal(fetchCalls.length, 1, 'known rejection waits for manual retry, not an automatic queue');
+    accept = true;
+    await api.retrySubmission(entry.id);
+    assert.equal(JSON.parse(fetchCalls[1].options.body).submissionId, entry.id);
+    assert.equal(api.state.submissionOutbox.size, 0);
+    assert.equal(api.state.timeline.filter((item) => item.text === entry.text).length, 1);
+    assert.equal(api.state.timeline.at(-1)?.deliveryLabel, 'Server received');
+    assert.equal(api.state.turnId, 'turn_1');
   }
+});
+
+test('running input with no browser turn ID is submitted immediately and preserves uncertain delivery', async () => {
+  const calls = [];
+  const { api, storage } = await loadAppHarness({ fetch: async (path, options = {}) => {
+    calls.push({ path, options });
+    throw new TypeError('Load failed');
+  } });
+  api.state.token = 'token';
+  api.state.authSession = { id: 'auth_1' };
+  api.state.view = 'chat';
+  api.state.sessionId = 'session_1';
+  api.state.currentSession = { id: 'session_1', cwd: '/repo' };
+  api.state.pendingTurn = true;
+  api.state.turnId = null;
+  api.state.prompt = 'Add this while status is still syncing';
+  await api.onComposerSubmit({ preventDefault() {} });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, '/api/sessions/session_1/turns');
+  assert.equal(calls[0].options.method, 'POST');
+  const body = JSON.parse(calls[0].options.body);
+  assert.match(body.submissionId, /^steer:/u);
+  assert.equal(api.queuedMessagesForCurrentSession().length, 0);
+  assert.equal(api.state.pendingTurn, true, 'missing turn ID does not mean the task stopped');
+  assert.equal(api.state.timeline.at(-1)?.text, body.text);
+  assert.equal(api.state.submissionOutbox.get(body.submissionId).status, 'outcome_unknown');
+  assert.equal(JSON.parse(submissionStorageEntries(storage)[0][1]).entry.id, body.submissionId);
+  assert.equal(api.state.prompt, '');
+  api.state.prompt = 'New draft';
+  await api.retrySubmission(body.submissionId);
+  assert.equal(calls[1].path, `/api/session-submissions/${encodeURIComponent(body.submissionId)}`);
+  assert.equal(calls[1].options.method, 'GET', 'unknown outcomes confirm the receipt instead of sending again');
+  assert.equal(api.state.prompt, 'New draft');
+});
+
+test('a rejected running input after navigation stays with its original session', async () => {
+  let respond;
+  const { api } = await loadAppHarness({ fetch: () => new Promise(resolve => { respond = resolve; }) });
+  Object.assign(api.state, { token: 'token', authSession: { id: 'auth_1' }, view: 'chat', sessionId: 'one',
+    currentSession: { id: 'one', cwd: '/repo' }, pendingTurn: true, turnId: 'turn_one', prompt: 'Input for one' });
+  const sending = api.onComposerSubmit({ preventDefault() {} });
+  await flushMicrotasks();
+  const [entry] = [...api.state.submissionOutbox.values()];
+  Object.assign(api.state, { sessionId: 'two', currentSession: { id: 'two', cwd: '/repo' }, turnId: 'turn_two',
+    prompt: 'Draft for two', timeline: [{ id: 'two_message', kind: 'message', role: 'user', text: 'Only session two' }],
+    error: 'Session two feedback' });
+  respond({ ok: false, status: 409, json: async () => ({ error: 'active_turn_not_steerable' }) });
+  await sending;
+  assert.equal(api.state.sessionId, 'two');
+  assert.equal(api.state.turnId, 'turn_two');
+  assert.equal(api.state.pendingTurn, true);
+  assert.equal(api.state.prompt, 'Draft for two');
+  assert.equal(api.state.error, 'Session two feedback');
+  assert.equal(api.state.timeline.length, 1);
+  assert.equal(api.state.timeline[0].text, 'Only session two');
+  assert.equal(api.state.queuedMessages.size, 0);
+  assert.equal(api.state.submissionOutbox.get(entry.id).sessionId, 'one');
+  assert.equal(api.state.submissionOutbox.get(entry.id).manualRetryRequired, true);
 });
 
 test('active-turn steer keeps a durable message when the network response fails', async () => {
@@ -5239,7 +5321,7 @@ test('session refresh keeps a just-started turn running when backend detail temp
   assert.equal(api.state.pendingTurn, true);
   assert.equal(api.state.turnId, 'turn_2');
   assert.equal(api.state.status, 'Turn running');
-  assert.equal(api.renderComposerStatus(), '<div class="composer-status" data-tone="work" role="status" aria-live="polite" aria-atomic="true"><span>Working</span></div>');
+  assert.equal(api.renderComposerStatus(), '<div class="composer-status" data-tone="muted" role="status" aria-live="polite" aria-atomic="true"><span>Syncing</span></div>');
 });
 
 test('session refresh keeps a healthy active stream running when backend detail temporarily regresses to a completed view', async () => {
@@ -16771,7 +16853,7 @@ test('auth expiration does not flush a pending draft to an unconfirmed cached ow
   assert.equal(api.state.authSession, null);
 });
 
-test('auth expiration retains quota-rejected drafts across account changes without reviving queued text', async () => {
+test('auth expiration retains quota-rejected drafts across account changes without reviving submitted text', async () => {
   let rejectDraftWrites = false;
   const draftKey = 'codexWebPromptDrafts:multi:draft_owner';
   const session = { id: 'draft_on_quota', cwd: '/repo', settings: {} };
@@ -16813,7 +16895,9 @@ test('auth expiration retains quota-rejected drafts across account changes witho
   api.state.pendingTurn = true;
   api.state.turnId = null;
   await api.onComposerSubmit({ preventDefault() {} });
-  assert.equal(api.state.queuedMessages.get(session.id)[0].text, input.value);
+  assert.equal(api.queuedMessagesForCurrentSession().length, 0);
+  assert.equal([...api.state.submissionOutbox.values()][0].text, input.value);
+  assert.equal(JSON.parse(submissionStorageEntries(storage)[0][1]).entry.text, input.value);
   assert.equal(api.state.prompt, '');
   api.handleApiError({ status: 401 });
 
@@ -18415,6 +18499,19 @@ test('desktop foreground recovery preserves the current historical reading posit
   assert.equal(restoredTimeline.scrollTop, 0);
 });
 
+test('sync feedback never hides a real task error or a draft storage failure', async () => {
+  const { api } = await loadAppHarness();
+  api.state.sessionId = 'one';
+  api.state.currentSession = { id: 'one', cwd: '/repo' };
+  api.CONNECTION.failed('probe', { status: 502 });
+  assert.match(api.renderComposerStatus(), /data-tone="muted" title="HTTP 502"[^>]*><span>Syncing/u);
+  api.state.status = 'Turn failed';
+  api.state.statusTone = 'danger';
+  assert.match(api.renderComposerStatus(), /data-tone="danger"[^>]*><span>Failed/u);
+  api.state.draftStorageFailed = true;
+  assert.match(api.renderComposerStatus(), /data-tone="danger"[^>]*><span>Draft could not be saved/u);
+});
+
 test('PWA stream network failures keep the active turn recoverable when visibility stays visible', async () => {
   const { api } = await loadAppHarness({
     fetch: async () => {
@@ -18438,7 +18535,7 @@ test('PWA stream network failures keep the active turn recoverable when visibili
   assert.equal(api.state.turnId, 'turn_1');
   assert.equal(api.state.streamWasBackgrounded, true);
   assert.equal(api.state.status, 'Stream paused');
-  assert.equal(api.renderComposerStatus(), '<div class="composer-status" data-tone="warn" role="status" aria-live="polite" aria-atomic="true"><span>Connection interrupted · Reconnecting</span></div>');
+  assert.equal(api.renderComposerStatus(), '<div class="composer-status" data-tone="muted" role="status" aria-live="polite" aria-atomic="true"><span>Syncing</span></div>');
 });
 
 test('PWA stream ending without a terminal event keeps the active turn recoverable', async () => {
@@ -18475,7 +18572,7 @@ test('PWA stream ending without a terminal event keeps the active turn recoverab
   assert.equal(api.state.turnId, 'turn_1');
   assert.equal(api.state.streamWasBackgrounded, true);
   assert.equal(api.state.status, 'Stream paused');
-  assert.equal(api.renderComposerStatus(), '<div class="composer-status" data-tone="warn" role="status" aria-live="polite" aria-atomic="true"><span>Working · Reconnecting</span></div>');
+  assert.equal(api.renderComposerStatus(), '<div class="composer-status" data-tone="muted" role="status" aria-live="polite" aria-atomic="true"><span>Syncing</span></div>');
 });
 
 test('PWA stream recovery reconnects a paused active turn while the page stays visible', async () => {
@@ -20348,6 +20445,8 @@ globalThis.__codexWebTest = {
   selectSession: typeof selectSession === 'function' ? selectSession : null,
   cancelSessionOpen,
   onStopTurn,
+  CONNECTION,
+  refreshRuntimeFeedback,
   resolveApproval,
   renderStopTurnSettingsControl,
 	  onComposerSubmit: typeof onComposerSubmit === 'function' ? onComposerSubmit : null,

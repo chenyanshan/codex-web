@@ -164,9 +164,9 @@
     `;
   }
 
-  function renderConsoleComposerStatus({ tone, content, modelStatus, location } = {}) {
+  function renderConsoleComposerStatus({ tone, content, modelStatus, location, detail = '' } = {}) {
     return `
-      <div class="composer-status console-composer-status" data-tone="${escapeHtml(tone)}" role="status" aria-live="polite" aria-atomic="true">
+      <div class="composer-status console-composer-status" data-tone="${escapeHtml(tone)}"${detail ? ` title="${escapeHtml(detail)}"` : ''} role="status" aria-live="polite" aria-atomic="true">
         <span class="console-status-model" data-i18n-skip>${escapeHtml(modelStatus)}</span>
         <span class="console-status-separator" aria-hidden="true">·</span>
         ${content || ''}

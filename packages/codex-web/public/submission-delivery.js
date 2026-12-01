@@ -74,7 +74,7 @@
       || stableIds(project(entry)).some(id => ids.has(id)));
   }
 
-  function createController({ get, owns, save, request, controllers, generation, timeoutMs, retryDelay, schedule, changed, accepted, failed, reset, defer, authError, storageError }) {
+  function createController({ get, owns, save, request, controllers, generation, timeoutMs, retryDelay, schedule, changed, accepted, failed, reset, authError, storageError }) {
     const acceptedReceipts = new Map();
     async function deliver(id, { interactive = false, force = false } = {}) {
       const entry = get(id);
@@ -122,7 +122,6 @@
         }
         if (result.status === 'failed') {
           const error = { payload: { error: result.errorCode, message: result.error || 'Request failed', retryable: result.retryable, outcomeUnknown: false, manualRetryRequired: checking } };
-          if (!checking && defer(sending, error)) return null;
           failed(sending, error);
         } else if (checking && payload.retryAllowed === true) {
           // Only explicit confirmation that execution never started permits POST.
@@ -147,8 +146,6 @@
           // Receipts can expire. A missing receipt must not silently replay an
           // old message (including one migrated from a legacy failed outbox).
           failed(sending, { payload: { message: 'No receipt was found. Review the session before retrying.', retryable: true, outcomeUnknown: false, manualRetryRequired: true } });
-        } else if (!checking && defer(sending, error)) {
-          return null;
         } else {
           const message = error?.name === 'TimeoutError'
             ? 'Server acknowledgement timed out. Checking whether the message was received.'

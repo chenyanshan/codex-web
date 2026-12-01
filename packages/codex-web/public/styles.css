@@ -1889,7 +1889,10 @@ button:disabled {
   margin-top: 8px;
   color: var(--text-muted);
   font-size: 12px;
+  overflow-wrap: anywhere;
 }
+
+.message-card.user .submission-confirmation { color: var(--text-user); }
 
 .submission-delivery-actions {
   position: absolute;

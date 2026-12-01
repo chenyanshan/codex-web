@@ -568,6 +568,7 @@ let focusReturnTarget = null;
 let pendingFocusRestore = false;
 let submissionDrainPromise = null;
 let submissionRetryTimer = null;
+let lastConnectionFeedback = '';
 const submissionRequestControllers = new Map();
 const SUBMISSION_DELIVERY = globalThis.CodexWebSubmissionDelivery.createController({
   get: id => state.submissionOutbox.get(id), owns: submissionBelongsToCurrentOwner,
@@ -589,11 +590,14 @@ const SUBMISSION_DELIVERY = globalThis.CodexWebSubmissionDelivery.createControll
   },
   failed: (entry, error) => {
     state.submissionSending = false;
+    if (isSteerSubmissionEntry(entry) && isActiveTurnNotSteerableError(error) && error?.payload?.outcomeUnknown !== true) {
+      error = { ...error, payload: { ...error?.payload, retryable: true, manualRetryRequired: true, outcomeUnknown: false,
+        message: 'Could not add to the current turn. Your message is saved; you can retry.' } };
+    }
     failSubmissionDelivery(entry, error, { wasActiveDraft: isActiveNewSessionSubmission(entry) });
   },
   reset: resetSubmissionAfterAuthChange, authError: handleApiError,
   storageError: (error, { accepted = false } = {}) => { state.error = error?.message || 'Could not save this message for delivery.'; state.status = accepted ? 'Server received' : 'Send failed'; state.statusTone = accepted ? 'warn' : 'danger'; render(); },
-  defer: (entry, error) => isSteerSubmissionEntry(entry) && isActiveTurnNotSteerableError(error) && deferSteerSubmissionUntilTurnCompletes(entry),
 });
 
 let retainedTimeline = null;
@@ -2425,16 +2429,20 @@ function renderReadOnlyComposerNotice(session) {
 function renderRuntimeFeedback(live = true) {
   if (!state.sessionId) return '';
   const [label, timing] = feedbackText();
-  return `<div class="runtime-feedback"${live ? ' role="status"' : ''}>${escapeHtml(label)}<span class="runtime-timing">${escapeHtml(timing)}</span></div>`;
+  return `<div class="runtime-feedback"${live ? ' role="status"' : ''} title="${escapeAttribute(CONNECTION.presentation().detail)}">${escapeHtml(label)}<span class="runtime-timing">${escapeHtml(timing)}</span></div>`;
 }
 function feedbackText() {
   const s = state.currentSession || {}, now = Date.now(), age = (v) => v ? Math.max(0, Math.floor((now - v) / 1e3)) : null;
   const d = (v, name) => v == null ? '' : ` · ${t(name)} ${v >= 60 ? `${v / 60 | 0}m ${v % 60}s` : `${v}s`}`;
-  const c = navigator.onLine === false ? 'Offline' : state.pendingTurn ? state.streamConnection === 'connected' ? 'Connected' : state.streamConnection === 'connecting' ? 'Connecting' : 'Reconnecting' : 'Turn finished';
+  const c = state.pendingTurn ? state.streamConnection === 'connected' ? 'Connected' : 'Syncing' : 'Turn finished';
   return [CONNECTION.label(t) || t(c), d(age(state.pendingTurn && s.turnStartedAt), 'Elapsed') + d(age(s.lastBusinessActivityAt), 'Last work activity')];
 }
 function refreshRuntimeFeedback() {
-  if (document.visibilityState !== 'hidden') for (const node of document.querySelectorAll('.runtime-feedback')) syncFeedback(node);
+  if (document.visibilityState === 'hidden') return;
+  for (const node of document.querySelectorAll('.runtime-feedback')) syncFeedback(node);
+  const feedback = CONNECTION.presentation();
+  const key = `${feedback.label}:${feedback.tone}:${feedback.detail}`;
+  if (key !== lastConnectionFeedback) { lastConnectionFeedback = key; syncComposerStatusDisplay(); }
 }
 function syncFeedback(feedback) {
   if (!feedback) return;
@@ -2442,6 +2450,8 @@ function syncFeedback(feedback) {
   if (!text || !timingNode) return;
   if (text.nodeValue !== label) text.nodeValue = label;
   if (timingNode.textContent !== timing) timingNode.textContent = timing;
+  const detail = CONNECTION.presentation().detail;
+  if (feedback.getAttribute?.('title') !== detail) feedback.setAttribute?.('title', detail);
 }
 
 function renderGoalStatus(details = false) {
@@ -3058,7 +3068,7 @@ async function loadTurnDiff(turnId, { signal } = {}) {
 
 function renderComposerStatus() {
   if (canConfigureNewSessionDraft() && !state.draftStorageFailed) return '';
-  const label = state.draftStorageFailed ? t('Draft could not be saved on this device.') : portableActivityStatus() || localizedComposerStatusLabel();
+  const label = state.draftStorageFailed ? t('Draft could not be saved on this device.') : localizedComposerStatusLabel();
   const canOpenWork = canViewCurrentWorkDetails() && hasWorkDetailsForTurn(state.workDetailsTurnId || latestWorkDetailsTurnId());
   const content = canOpenWork
     ? `<button class="composer-status-action" type="button" id="open-work-details-button" aria-haspopup="dialog" aria-expanded="${String(state.workDetailsOpen)}" aria-label="${escapeAttribute(`${label}. ${t('Work details')}`)}"><span>${escapeHtml(label)}</span><span class="composer-status-disclosure" aria-hidden="true">&#8250;</span></button>`
@@ -3070,9 +3080,11 @@ function renderComposerStatus() {
       content,
       modelStatus: configuredSessionModelStatus(),
       location: cwd,
+      detail: CONNECTION.presentation().detail,
     });
   }
-  return `<div class="composer-status${canOpenWork ? ' can-open-work' : ''}" data-tone="${escapeAttribute(composerStatusTone())}" role="status" aria-live="polite" aria-atomic="true">${content}</div>`;
+  const detail = CONNECTION.presentation().detail;
+  return `<div class="composer-status${canOpenWork ? ' can-open-work' : ''}" data-tone="${escapeAttribute(composerStatusTone())}"${detail ? ` title="${escapeAttribute(detail)}"` : ''} role="status" aria-live="polite" aria-atomic="true">${content}</div>`;
 }
 
 function configuredSessionModelStatus() {
@@ -3092,7 +3104,7 @@ function composerStatusLabel() {
   if (state.pendingTurn) {
     if (state.status === 'Status awaiting sync') return 'Working|Status awaiting sync';
     if (state.status === 'Stream paused') {
-      return 'Working|Reconnecting';
+      return state.streamConnection === 'connected' ? 'Working' : 'Syncing';
     }
     const activity = currentSafeWorkActivityLabel();
     return activity ? `Working|${activity}` : 'Working';
@@ -3110,15 +3122,18 @@ function composerStatusLabel() {
 }
 
 function localizedComposerStatusLabel() {
-  return CONNECTION.label(t) || composerStatusLabel().split('|').map((part) => t(part)).join(' · ');
+  if (state.statusTone === 'danger') return t(state.pendingTurn ? state.status || 'Failed' : 'Failed');
+  return CONNECTION.label(t) || portableActivityStatus() || composerStatusLabel().split('|').map((part) => t(part)).join(' · ');
 }
 
 function composerStatusTone() {
-  if (CONNECTION.label()) return 'warn';
+  if (state.draftStorageFailed || state.statusTone === 'danger') return 'danger';
+  const connection = CONNECTION.presentation();
+  if (connection.label) return connection.tone;
   if (state.submissionSending) {
     return 'warn';
   }
-  if (state.pendingTurn && state.status !== 'Stream paused') {
+  if (state.pendingTurn) {
     return 'work';
   }
   return state.statusTone;
@@ -3229,7 +3244,8 @@ function renderSubmissionDeliveryActions(item, submission) {
   const failed = submissionFailureIsVisible(submission)
     || (!submission && item?.deliveryLabel === 'Send failed');
   if (item?.role !== 'user' || !failed) {
-    return '';
+    return item?.role === 'user' && isSteerSubmissionEntry(submission) && ['pending', 'sending'].includes(submission.status)
+      ? `<div class="submission-confirmation" role="status">${escapeHtml(t(submissionDeliveryLabel(submission.status)))}</div>` : '';
   }
   const retryLabel = `${t('Send failed')}. ${t('Retry send')}`;
   const indicator = submission && submission.retryable !== false
@@ -3239,6 +3255,7 @@ function renderSubmissionDeliveryActions(item, submission) {
     ? `<button class="submission-cancel-button" type="button" data-submission-cancel-id="${escapeAttribute(submission.id)}" aria-label="${escapeAttribute(t('Cancel send'))}" title="${escapeAttribute(t('Cancel send'))}"><span aria-hidden="true">&times;</span></button>`
     : '';
   return `
+        ${submission?.error ? `<div class="submission-confirmation" role="status">${escapeHtml(translateText(submission.error))}</div>` : ''}
         <div class="submission-delivery-actions">
           ${indicator}
           ${cancel}
@@ -4850,6 +4867,7 @@ function syncComposerStatusDisplay() {
     return;
   }
   if (current) {
+    if (current.outerHTML === statusHtml) return;
     current.outerHTML = statusHtml;
     bindComposerStatusAction();
     return;
@@ -6083,10 +6101,6 @@ async function steerRunningTurn(text) {
   if (!sessionId || !normalizedText) {
     return null;
   }
-  if (!String(state.turnId || '').trim()) {
-    queueMessageUntilTurnCompletes(sessionId, normalizedText);
-    return null;
-  }
   return sendDurableComposerMessage(normalizedText, {
     sessionId,
     includeComposerAttachments: false,
@@ -6399,7 +6413,6 @@ function failSubmissionDelivery(entry, error, { wasActiveDraft = false } = {}) {
   if (wasActiveDraft || state.sessionId === entry.sessionId) {
     const preservesActiveTurn = Boolean(
       state.sessionId === entry.sessionId
-      && state.turnId
       && state.pendingTurn
     );
     if (!preservesActiveTurn) {
@@ -6410,8 +6423,8 @@ function failSubmissionDelivery(entry, error, { wasActiveDraft = false } = {}) {
       : unknown ? 'Confirm send result' : retrySilently
         ? 'Waiting to send'
         : 'Send failed';
-    state.statusTone = unknown || retrySilently ? 'warn' : 'danger';
-    state.error = unknown || retrySilently ? '' : message;
+    state.statusTone = preservesActiveTurn || unknown || retrySilently ? 'warn' : 'danger';
+    state.error = preservesActiveTurn || unknown || retrySilently ? '' : message;
     renderChatAtLatestIfFollowing(() => {});
   } else {
     renderSessionListAfterBackgroundUpdate();
@@ -6423,22 +6436,6 @@ function failSubmissionDelivery(entry, error, { wasActiveDraft = false } = {}) {
 
 function isSteerSubmissionEntry(entry) {
   return String(entry?.id || '').startsWith('steer:');
-}
-
-function deferSteerSubmissionUntilTurnCompletes(entry) {
-  if (!entry?.sessionId) {
-    return false;
-  }
-  try {
-    removeSubmissionOutboxEntry(entry.id);
-  } catch (error) {
-    console.warn('[codex-web] could not defer steer submission', error);
-    return false;
-  }
-  state.timeline = state.timeline.filter((item) => item?.submissionId !== entry.id);
-  queueMessageUntilTurnCompletes(entry.sessionId, entry.text);
-  saveCurrentTimeline();
-  return true;
 }
 
 function isSubmissionDeliveryRetryable(error) {

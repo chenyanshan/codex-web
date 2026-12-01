@@ -153,18 +153,22 @@
     let checkingOwner = '';
     let retryAt = 0;
     let incompleteChecks = 0;
+    let feedbackOwner = '';
+    let feedbackPaths = new Set();
+    let syncingSince = null;
     function ticket() {
       if (currentOwner !== owner()) {
         currentOwner = owner(); failures.clear(); sequence += 1; retryAt = 0; incompleteChecks = 0;
       }
-      return { owner: currentOwner, sequence };
+      return { owner: currentOwner, sequence, sessionId: state.sessionId };
     }
     const current = snapshot => snapshot?.owner === ticket().owner;
     function failed(scope, error, snapshot = ticket()) {
       if (!current(snapshot) || snapshot.sequence < recoveredSequence || error?.name === 'AbortError' || !retryable(error)) return;
-      const previous = failures.get(scope);
+      const previous = failures.get(scope)?.sessionId === snapshot.sessionId ? failures.get(scope) : null;
       failures.delete(scope);
-      failures.set(scope, { sequence: ++sequence, status: Number(error?.status) || previous?.status || 0, message: error?.message });
+      failures.set(scope, { sequence: ++sequence, status: Number(error?.status) || previous?.status || 0,
+        message: error?.message, since: previous?.since ?? Date.now(), sessionId: snapshot.sessionId });
       if (failures.size > 32) failures.delete(failures.keys().next().value);
       changed();
     }
@@ -175,12 +179,35 @@
         failures.delete(scope); changed();
       }
     }
-    function label(t = value => value) {
+    function presentation(t = value => value) {
       ticket();
-      if (!failures.size) return '';
-      const last = [...failures.values()].reverse().find(failure => failure.status) || [...failures.values()].at(-1);
-      return [t('Connection interrupted'), last.status ? `HTTP ${last.status}` : '', t('Reconnecting')].filter(Boolean).join(' · ');
+      const nextOwner = `${currentOwner}:${state.sessionId || ''}`;
+      if (feedbackOwner !== nextOwner) {
+        feedbackOwner = nextOwner; syncingSince = null;
+        feedbackPaths = new Set(['', 'admin/'].flatMap(prefix => ['', '/status', '/timeline', '/turns']
+          .map(suffix => `api:/api/${prefix}sessions/${encodeURIComponent(state.sessionId || '')}${suffix}`)));
+      }
+      let since = null, status = 0;
+      for (const [scope, failure] of failures) {
+        if (scope === 'stream' && (failure.sessionId !== state.sessionId || !state.pendingTurn)) continue;
+        if (scope.startsWith('api:') && scope !== 'api:/api/health' && !feedbackPaths.has(scope)) continue;
+        since = Math.min(since ?? failure.since, failure.since);
+        if (failure.status) status = failure.status;
+      }
+      const activity = state.currentSession?.turnActivity;
+      const awaiting = state.pendingTurn && (['connecting', 'reconnecting'].includes(state.streamConnection)
+        || state.status === 'Status awaiting sync' || activity?.turnId === state.turnId && activity?.observation === 'disconnected');
+      const offline = globalScope.navigator?.onLine === false;
+      if (!offline && since === null && !awaiting) {
+        syncingSince = null;
+        return { label: '', tone: '', detail: '' };
+      }
+      syncingSince ??= since ?? Date.now();
+      const delayed = Date.now() - syncingSince >= 30000;
+      return { label: t(offline ? 'Network offline' : delayed ? 'Sync delayed' : 'Syncing'),
+        tone: offline || delayed ? 'warn' : 'muted', detail: status ? `HTTP ${status}` : '' };
     }
+    const label = (t) => presentation(t).label;
     function check({ automatic = false } = {}) {
       if (!canCheck()) return Promise.resolve();
       const snapshot = ticket();
@@ -212,7 +239,7 @@
       checking = task;
       return task;
     }
-    return { ticket, failed, succeeded, label, check };
+    return { ticket, failed, succeeded, label, presentation, check };
   }
 
   async function buildApiError(response) {
@@ -409,7 +436,7 @@
   function activityLabel(state, t) {
     const a = state.currentSession?.turnActivity;
     if (!a || a.turnId !== state.turnId || !state.pendingTurn) return '';
-    if (a.observation === 'disconnected') return t('Reconnecting');
+    if (a.observation === 'disconnected') return t('Syncing');
     if (state.currentSession?.userInputRequests?.some(q => q.turnId === state.turnId && q.isBlocking && q.status === 'pending')) return t('Waiting for your answer');
     if (a.health?.status === 'retrying') return t('Model connection retrying');
     if (a.compaction === 'running') return t('Compacting context');
