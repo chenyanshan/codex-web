@@ -3139,22 +3139,20 @@ function composerStatusTone() {
   return state.statusTone;
 }
 
-function exceedsMessageRenderBudget(text) {
+function exceedsMessageRenderBudget(text, markdown = true) {
   if (typeof text !== 'string') return false;
   if (text.length > MESSAGE_RENDER_LIMIT) return true;
-  if (text.length < 200) return false;
-  let lineBreaks = 0, pipes = 0;
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    if ((code === 10 || code === 13 && text.charCodeAt(index + 1) !== 10) && ++lineBreaks > 200) return true;
-    if (code === 124 && ++pipes > 512) return true;
-  }
+  if (!markdown || text.length < 200) return false;
+  // Bound the actual markup, not blank lines or literal pipes in a report.
+  // Both parsing and cached HTML remain bounded by MESSAGE_RENDER_LIMIT.
+  let elements = 0;
+  for (const _ of renderMarkdown(text).matchAll(/<[a-z][^>]*>/gu)) if (++elements > 1024) return true;
   return false;
 }
 
 function largeMessagePreview(item) {
   if (!item) return null;
-  if (!largeMessagePreviews.has(item)) largeMessagePreviews.set(item, exceedsMessageRenderBudget(item.text)
+  if (!largeMessagePreviews.has(item)) largeMessagePreviews.set(item, exceedsMessageRenderBudget(item.text, item.role !== 'user' && item.streaming !== true)
     ? item.text.slice(0, 768).split(/\r\n?|\n/u, 12).join('\n').replace(/[\uD800-\uDBFF]$/u, '') : null);
   return largeMessagePreviews.get(item);
 }
@@ -3218,8 +3216,8 @@ function renderTimelineItem(item) {
 }
 
 function renderMessagePreview(id, large, cached) {
-  return `<div class="message-preview"${large ? ' data-message-paged' : ''}><span>${escapeHtml(t(cached ? 'Saved message preview' : 'Message source in parts'))}</span>${id
-    ? `<button type="button" class="ghost compact-button" data-load-full-message="${escapeAttribute(id)}">${escapeHtml(t(large ? 'Read message in parts' : 'Load full message'))}</button>` : ''}
+  return `<div class="message-preview"><span>${escapeHtml(t(cached ? 'Saved message preview' : 'Message source'))}</span>${id
+    ? `<button type="button" class="ghost compact-button" data-load-full-message="${escapeAttribute(id)}">${escapeHtml(t('Load full message'))}</button>` : ''}
     <span class="message-preview-feedback" role="status" hidden></span></div>`;
 }
 
@@ -5893,7 +5891,7 @@ async function selectSession(sessionId) {
     requestTimelineRevision = timelineRevision;
     settlePending();
     if (!statusRecovered) state.error = '';
-    if (!statusRecovered && !runtimeChanged && !state.pendingTurn && state.statusTone !== 'danger') {
+    if (!statusRecovered && !runtimeChanged && !state.pendingTurn && state.statusTone !== 'danger' && !isRuntimeStatusLabel(state.status)) {
       const pending = state.sessionStatusPending || state.sessionHistoryPending;
       state.status = pending ? 'Refreshing' : 'Ready';
       state.statusTone = pending || state.sessionHistoryError || state.sessionStatusError ? 'warn' : 'success';
@@ -6316,7 +6314,7 @@ function completeDeliveredSubmission(entry, normalized, payload, { recovered = f
   }
   if (normalized.commandResult) {
     if (shouldAdoptSession) {
-      handleCommandResult(normalized.commandResult);
+      handleCommandResult({ ...normalized.commandResult, session: normalized.session }, entry.id);
     }
     renderSessionListAfterBackgroundUpdate();
     if (!normalized.turnId) {
@@ -6490,7 +6488,7 @@ function submissionRetryDelay(attempts) {
   );
 }
 
-function handleCommandResult(result) {
+function handleCommandResult(result, submissionId = '') {
   stopStream();
   state.pendingTurn = false;
   state.turnId = null;
@@ -6522,14 +6520,15 @@ function handleCommandResult(result) {
   }
   const command = result?.command || {};
   const message = String(command.message || 'Command completed.');
-  appendMessage({
-    id: `command_${command.name || 'slash'}_${Date.now()}`,
+  const id = `command_${command.name || 'slash'}_${submissionId || result?.turnId || Date.now()}`;
+  appendOrReplace({
+    id,
     kind: 'message',
     role: 'system',
     label: command.name ? `/${command.name}` : 'Command',
     meta: command.action || 'completed',
     text: message,
-  });
+  }, item => item.id === id);
   saveCurrentTimeline();
   renderChatAtLatestIfFollowing(() => {});
 }
@@ -8984,7 +8983,9 @@ function syncRuntimeStatusFromSession(session, { source = 'detail' } = {}) {
         errorMessage: timelineFailure.message,
       });
     }
-    const latestTurn = latestRuntimeTurn(turns) || session.latestTurn;
+    const latestTurn = session.latestTurn
+      ? { ...turns.find(turn => turn.id === session.latestTurn.id), ...session.latestTurn }
+      : latestRuntimeTurn(turns);
     if (!latestTurn) {
       if (source === 'detail') {
         clearRuntimeTurnState();
@@ -9010,7 +9011,7 @@ function syncRuntimeStatusFromSession(session, { source = 'detail' } = {}) {
       return setRuntimeStatus('Turn stopped', 'warn', { activeTurnId: null, terminalTurnId: latestTurn.id || null });
     }
     clearRuntimeTurnState();
-    return setRuntimeStatus('Ready', 'success', { activeTurnId: null, terminalTurnId: latestTurn.id || null });
+    return setRuntimeStatus('Status awaiting sync', 'warn', { activeTurnId: null, terminalTurnId: null });
   }
   clearLocallyStartedTurn();
   state.pendingTurn = true;
@@ -9109,6 +9110,7 @@ function isRuntimeStatusLabel(status) {
   return value === 'Ready'
     || value === 'Turn running'
     || value === 'Stream paused'
+    || value === 'Status awaiting sync'
     || value === 'Turn failed'
     || value === 'Turn interrupted'
     || value === 'Turn stopped'

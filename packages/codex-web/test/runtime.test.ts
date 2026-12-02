@@ -48,6 +48,22 @@ function createThreadListClient(
   };
 }
 
+test('resume writer conflict is a definite rejection before a new turn is sent', async () => {
+  for (const explicit of [true, false]) {
+    const client = createThreadListClient(async () => ({ items: [], nextCursor: null }));
+    const failure = Object.assign(new Error('thread thread_1 already has an active writer'),
+      explicit ? { rpcCode: -32600 } : { code: 'app_server_response_uncertain' });
+    let starts = 0;
+    client.resumeThread = async () => { throw failure; };
+    client.startTurn = async () => { starts++; throw new Error('must not start'); };
+    const runtime = new CodexWebRuntime({ codexBin: 'codex', defaultCwd: '/workspace', client });
+    await assert.rejects(runtime.startTurn('thread_1', { text: 'continue' }), (error: any) =>
+      error.code === (explicit ? 'thread_writer_conflict' : 'app_server_response_uncertain'));
+    assert.equal(starts, 0);
+    await runtime.stop();
+  }
+});
+
 test('session summary extracts user inputs from turns and project name from cwd', async () => {
   const client: CodexWebRuntimeClient = {
     listModels: async () => [],

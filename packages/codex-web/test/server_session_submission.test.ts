@@ -435,6 +435,37 @@ test('failed submission status probes report the rejection without retrying exec
   }
 });
 
+test('writer conflicts remain visible definite rejections through status probes and restart', async (t) => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-web-writer-receipt-'));
+  const runtime = runtimeStub();
+  runtime.startTurn = async () => {
+    runtime.calls.start++;
+    throw Object.assign(new Error('writer conflict'), { code: 'thread_writer_conflict' });
+  };
+  const config = createConfig(stateDir);
+  let server = createCodexWebServer({ auth: acceptingAuth(), runtime: runtime as any, config });
+  t.after(async () => { await server.stop(); await fs.rm(stateDir, { recursive: true, force: true }); });
+  await server.start();
+  const response = await postJson(`${server.baseUrl}/api/session-submissions`, { submissionId: 'writer-conflict', text: 'continue' });
+  assert.equal(response.status, 409);
+  const failure = await response.json() as any;
+  assert.equal(failure.outcomeUnknown, false);
+  assert.equal(failure.manualRetryRequired, true);
+  assert.equal(failure.retryable, true);
+  await server.stop();
+  server = createCodexWebServer({ auth: acceptingAuth(), runtime: runtime as any, config });
+  await server.start();
+  for (let i = 0; i < 3; i++) {
+    const probe = await fetch(`${server.baseUrl}/api/session-submissions/writer-conflict`, { headers: { Authorization: 'Bearer token' } });
+    const { submission } = await probe.json() as any;
+    assert.equal(submission.status, 'failed');
+    assert.equal(submission.error.code, 'thread_writer_conflict');
+    assert.equal(submission.error.outcomeUnknown, false);
+    assert.equal(submission.error.manualRetryRequired, true);
+  }
+  assert.deepEqual(runtime.calls, { create: 1, start: 1 });
+});
+
 for (const phase of ['create', 'start'] as const) {
   test(`typed uncertain app-server ${phase} responses cannot replay after restart`, async (t) => {
     const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-web-uncertain-rpc-'));

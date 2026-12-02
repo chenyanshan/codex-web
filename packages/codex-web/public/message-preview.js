@@ -7,7 +7,6 @@
   const pageCount = length => Math.max(1, Math.ceil(length / PAGE_STEP));
   const chinese = {
     'Message source': '消息原文',
-    'Message source in parts': '原文分段',
     'Output in progress': '正在输出',
     'Load current full message': '加载当前完整消息',
     'Copy full message': '复制全文',
@@ -16,19 +15,13 @@
     'Download': '下载',
     'Collapse message': '收起',
     'Collapse': '收起',
-    'Copy this part': '复制当前段',
-    'Message part navigation': '原文分段导航',
-    'Previous part': '上一段',
-    'Previous': '上一段',
-    'Next part': '下一段',
-    'Next': '下一段',
-    'Go to message part': '跳转到指定段',
-    'Jump to latest part': '跳到最新段',
+    'Copy visible text': '复制可见原文',
+    'Jump to latest': '回到最新',
     'Load the current message to copy or download it.': '加载当前完整消息后即可复制或下载全文。',
-    'Copied this part': '已复制当前段',
+    'Copied visible text': '已复制可见原文',
     'Copied full message': '已复制全文',
-    'This part is selected. Use your device’s copy action.': '已选中当前段，可以使用设备的复制功能。',
-    'Clipboard unavailable. Download the full message or copy this part.': '剪贴板不可用。可以下载全文或复制当前段。',
+    'Visible text is selected. Use your device’s copy action.': '已选中可见原文，可以使用设备的复制功能。',
+    'Clipboard unavailable. Download the full message or copy visible text.': '剪贴板不可用。可以下载全文或复制可见原文。',
     'Download started': '已开始下载',
     'Could not download the message. Try again.': '下载失败，请重试。',
   };
@@ -160,8 +153,7 @@
       if (!control || !feedback) return;
       const operation = activeRead?.id === id ? activeRead : null;
       const loading = Boolean(operation?.controller);
-      const label = t(operation?.error === context.readFailed ? 'Retry loading full message'
-        : strip.hasAttribute('data-message-paged') ? 'Read message in parts' : 'Load full message');
+      const label = t(operation?.error === context.readFailed ? 'Retry loading full message' : 'Load full message');
       const status = loading ? 'Loading full message…' : operation?.error || '';
       const message = status ? t(status) : '';
       if (control.disabled === loading && control.textContent === label && feedback.textContent === message && feedback.hidden === !status) return;
@@ -266,30 +258,27 @@
       root.setAttribute('aria-label', t('Message source'));
       root.innerHTML = `
         <div class="long-message-toolbar">
-          <span>${label('Message source in parts')} <span data-message-streaming hidden>· ${label('Output in progress')}</span></span>
+          <span>${label('Message source')} <span data-message-streaming hidden>· ${label('Output in progress')}</span></span>
           <div class="long-message-actions">
             ${button('load', 'Load current full message')}
             ${button('copy', 'Copy full message', 'Copy full text')}
             ${button('download', 'Download full message', 'Download')}
+            ${button('latest', 'Jump to latest')}
           </div>
           ${button('close', 'Collapse message', 'Collapse')}
         </div>
         <div class="long-message-feedback" role="status" hidden></div>
-        <div class="long-message-recovery" hidden>${button('copy-part', 'Copy this part')}</div>
-        <pre class="long-message-page" tabindex="0" aria-label="${label('Message source')}"></pre>
-        <nav class="long-message-nav" aria-label="${label('Message part navigation')}">
-          ${button('previous', 'Previous part', 'Previous')}
-          <label class="long-message-page-number">
-            <input type="number" inputmode="numeric" min="1" aria-label="${label('Go to message part')}">
-            <span aria-hidden="true">/ <span class="long-message-page-count"></span></span>
-          </label>
-          ${button('next', 'Next part', 'Next')}
-          ${button('latest', 'Jump to latest part')}
-        </nav>`;
+        <div class="long-message-recovery" hidden>${button('copy-part', 'Copy visible text')}</div>
+        <div class="long-message-page" tabindex="0" role="region" aria-label="${label('Message source')}">
+          <div data-message-spacer="before" aria-hidden="true"></div>
+          <div data-message-window></div>
+          <div data-message-spacer="after" aria-hidden="true"></div>
+        </div>`;
       const controls = Object.fromEntries([...root.querySelectorAll('[data-action]')].map(node => [node.dataset.action, node]));
       const reader = {
-        id, isOwned, root, controls, page: root.querySelector('pre'), count: root.querySelector('.long-message-page-count'),
-        input: root.querySelector('input'), feedback: root.querySelector('[role="status"]'),
+        id, isOwned, root, controls, page: root.querySelector('.long-message-page'), feedback: root.querySelector('[role="status"]'),
+        content: root.querySelector('[data-message-window]'), before: root.querySelector('[data-message-spacer="before"]'),
+        after: root.querySelector('[data-message-spacer="after"]'), extent: 0, scrollFrame: null,
         recovery: root.querySelector('.long-message-recovery'), liveLabel: root.querySelector('[data-message-streaming]'), frame: null, index: 0,
         download: null, loadPending: false, followTail: false,
       };
@@ -297,9 +286,21 @@
         const action = event.target.closest?.('[data-action]')?.dataset.action;
         if (action) void act(reader, action);
       });
-      reader.input.addEventListener('change', () => {
-        if (isCurrentReader(reader)) goTo(reader, reader.input.valueAsNumber - 1);
-      });
+      reader.page.addEventListener('scroll', () => {
+        if (reader.scrollFrame !== null) return;
+        reader.scrollFrame = requestAnimationFrame(() => {
+          reader.scrollFrame = null;
+          if (!isCurrentReader(reader)) return;
+          const top = reader.page.scrollTop;
+          reader.followTail = top + reader.page.clientHeight >= reader.page.scrollHeight - 24;
+          const nodes = [...reader.content.children];
+          const visible = nodes.find(node => node.offsetTop + node.offsetHeight > top);
+          const index = visible && visible.offsetTop <= top + reader.page.clientHeight
+            ? Number(visible.dataset.sourceIndex) : Math.floor(top / reader.extent);
+          if (index !== reader.index) drawWindow(reader, index);
+          reader.controls.latest.hidden = reader.followTail || !reader.streaming;
+        });
+      }, { passive: true });
       return reader;
     }
 
@@ -313,32 +314,49 @@
       reader.recovery.hidden = !clipboardFailed;
     }
 
+    // Scroll a continuous source with at most three 8 Ki-unit text nodes.
+    // Spacers are estimates; keep the currently visible source node anchored
+    // when exchanging the window. No per-message page/height cache is retained.
+    function drawWindow(reader, requested, resetScroll = false, following = false) {
+      const count = pageCount(reader.text.length);
+      const index = Math.max(0, Math.min(count - 1, requested));
+      const anchor = [...reader.content.children].find(node => node.offsetTop + node.offsetHeight > reader.page.scrollTop);
+      const anchorIndex = anchor?.dataset.sourceIndex;
+      const offset = anchor ? reader.page.scrollTop - anchor.offsetTop : 0;
+      const start = Math.max(0, index - 1), end = Math.min(count, index + 2);
+      const nodes = [];
+      for (let at = start; at < end; at++) {
+        const node = document.createElement('pre');
+        node.dataset.sourceIndex = String(at);
+        node.textContent = readPage(reader.text, at).text;
+        nodes.push(node);
+      }
+      reader.content.replaceChildren(...nodes);
+      // Keep synthetic scroll geometry within browser layout limits as well.
+      reader.extent ||= Math.max(reader.page.clientHeight, reader.content.offsetHeight / nodes.length, 1);
+      reader.extent = Math.min(reader.extent, 4_000_000 / count);
+      reader.before.style.height = `${start * reader.extent}px`;
+      reader.after.style.height = `${(count - end) * reader.extent}px`;
+      reader.index = index;
+      const retained = nodes.find(node => node.dataset.sourceIndex === anchorIndex);
+      if (following) reader.page.scrollTop = reader.page.scrollHeight;
+      else if (resetScroll) reader.page.scrollTop = nodes.find(node => Number(node.dataset.sourceIndex) === index).offsetTop;
+      else if (retained) reader.page.scrollTop = retained.offsetTop + offset;
+      else reader.page.scrollTop = nodes.find(node => Number(node.dataset.sourceIndex) === index).offsetTop;
+    }
+
     function drawReader(reader, { showPage = false, resetScroll = false } = {}) {
       const count = pageCount(reader.text.length);
       const following = reader.streaming && reader.followTail;
       reader.index = following ? count - 1 : Math.max(0, Math.min(count - 1, reader.index));
       if (showPage || following) {
-        const page = following ? readPage(reader.tail, reader.index, reader.text.length) : readPage(reader.text, reader.index);
-        if (reader.page.textContent !== page.text) reader.page.textContent = page.text;
-        if (following) reader.page.scrollTop = reader.page.scrollHeight;
-        else if (resetScroll) reader.page.scrollTop = 0;
+        drawWindow(reader, reader.index, resetScroll, following);
       }
-      reader.count.textContent = String(count);
-      reader.input.max = String(count);
-      if (resetScroll || document.activeElement !== reader.input) reader.input.value = String(reader.index + 1);
-      reader.controls.previous.disabled = reader.index === 0;
-      reader.controls.next.disabled = reader.index === count - 1;
       reader.controls.latest.hidden = following || !reader.streaming;
       reader.liveLabel.hidden = !reader.streaming;
       reader.controls.load.hidden = reader.exact;
       reader.controls.load.disabled = reader.loadPending;
       reader.controls.copy.disabled = reader.controls.download.disabled = !reader.exact;
-    }
-
-    function goTo(reader, index, followTail = false) {
-      reader.followTail = followTail;
-      if (Number.isSafeInteger(index)) reader.index = index;
-      drawReader(reader, { showPage: true, resetScroll: true });
     }
 
     function attachReader() {
@@ -427,15 +445,15 @@
       const text = part ? reader.page.textContent : reader.text;
       try {
         await navigator.clipboard.writeText(text);
-        if (isCurrentReader(reader)) setFeedback(reader, part ? 'Copied this part' : 'Copied full message');
+        if (isCurrentReader(reader)) setFeedback(reader, part ? 'Copied visible text' : 'Copied full message');
       } catch {
         if (!isCurrentReader(reader)) return;
         if (part) {
           reader.page.focus({ preventScroll: true });
           document.getSelection()?.selectAllChildren(reader.page);
-          setFeedback(reader, 'This part is selected. Use your device’s copy action.', true);
+          setFeedback(reader, 'Visible text is selected. Use your device’s copy action.', true);
         } else {
-          setFeedback(reader, 'Clipboard unavailable. Download the full message or copy this part.', true);
+          setFeedback(reader, 'Clipboard unavailable. Download the full message or copy visible text.', true);
         }
       }
     }
@@ -453,10 +471,10 @@
         updateReadFeedback(reader.id);
         trigger?.focus({ preventScroll: true });
         context.restoreTimelineViewport(viewport);
-      } else if (action === 'previous' || action === 'next') {
-        goTo(reader, reader.index + (action === 'next' ? 1 : -1));
       } else if (action === 'latest') {
-        goTo(reader, pageCount(reader.text.length) - 1, true);
+        reader.followTail = true;
+        reader.index = pageCount(reader.text.length) - 1;
+        drawReader(reader, { showPage: true, resetScroll: true });
       } else if (action === 'load' && !reader.loadPending) {
         reader.loadPending = true;
         drawReader(reader);
@@ -482,6 +500,7 @@
       active = null;
       context.readerChanged('');
       if (reader.frame !== null) cancelAnimationFrame(reader.frame);
+      if (reader.scrollFrame !== null) cancelAnimationFrame(reader.scrollFrame);
       releaseDownload(reader);
       const summary = reader.root.parentNode?.querySelector('[data-message-summary]');
       if (summary) summary.hidden = false;

@@ -61,6 +61,40 @@ test('session submission payload hashes are stable across object key order', () 
   assert.notEqual(hashSessionSubmissionPayload(left), hashSessionSubmissionPayload(payload({ text: 'different' })));
 });
 
+test('legacy writer rejection is recoverable without changing genuinely uncertain submissions', async (t) => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-web-writer-repair-'));
+  t.after(() => fs.rm(stateDir, { recursive: true, force: true }));
+  const store = new FileSessionSubmissionStore({ stateDir });
+  const value = payload();
+  const now = new Date().toISOString();
+  const base = { id: 'writer', ownerUserId: 'alice', payloadHash: hashSessionSubmissionPayload(value), payload: value,
+    status: 'outcome_unknown' as const, operation: 'start' as const, sessionId: 'thread_1', runtimeSessionId: 'thread_1',
+    turnBaseline: ['prior-turn'], turnId: null, result: null,
+    error: { code: 'submission_failed', message: 'thread thread_1 already has an active writer', retryable: true, outcomeUnknown: true },
+    createdAt: now, updatedAt: now };
+  await store.create(base);
+  const repaired = await new FileSessionSubmissionStore({ stateDir }).read('alice', base.id);
+  assert.equal(repaired?.status, 'failed');
+  assert.equal(repaired?.turnBaseline, null);
+  assert.equal(repaired?.error?.outcomeUnknown, false);
+  assert.equal(repaired?.error?.manualRetryRequired, true);
+  assert.equal(repaired?.payload.text, base.payload.text);
+  const uncertain = [
+    { ...base, error: { ...base.error, code: 'app_server_response_uncertain' } },
+    { ...base, operation: 'steer' as const },
+    { ...base, turnId: 'accepted-turn' },
+    { ...base, result: { turnId: 'accepted-turn' } },
+    { ...base, runtimeSessionId: 'different-thread' },
+    { ...base, error: { ...base.error, message: 'lost response: thread thread_1 already has an active writer' } },
+  ];
+  for (const [index, record] of uncertain.entries()) {
+    const id = `uncertain-${index}`;
+    await store.create({ ...record, id });
+    assert.equal((await store.read('alice', id))?.status, 'outcome_unknown');
+  }
+  assert.equal(await store.read('bob', base.id), null);
+});
+
 test('legacy uncertain failures migrate to non-terminal receipts and survive retention pruning', async () => {
   const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-web-unknown-receipt-'));
   try {

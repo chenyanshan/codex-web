@@ -3049,6 +3049,13 @@ button.panel-close:focus-visible { outline: 2px solid var(--focus); outline-offs
   font-weight: 600;
 }
 
+@media (max-width: 600px) {
+  .message-card .markdown-body th,
+  .message-card .markdown-body td {
+    min-width: 6em;
+  }
+}
+
 .markdown-body tbody tr:nth-child(even) {
   background: color-mix(in srgb, var(--panel) 82%, transparent);
 }

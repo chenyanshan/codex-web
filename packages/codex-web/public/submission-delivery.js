@@ -23,7 +23,8 @@
     if (status === 'submitted' && !sessionId) throw invalidAcknowledgement('Server acknowledgement did not include a session.');
     return { status, sessionId, turnId, clientMessageId: String(submission?.clientMessageId || ''),
       session: payload?.session || result?.session || null, commandResult,
-      error: submission?.error?.message || '', errorCode: submission?.error?.code || '', retryable: submission?.error?.retryable !== false };
+      error: submission?.error?.message || '', errorCode: submission?.error?.code || '', retryable: submission?.error?.retryable !== false,
+      manualRetryRequired: submission?.error?.manualRetryRequired === true };
   }
 
   function requestBody(entry) {
@@ -121,7 +122,7 @@
           return completed;
         }
         if (result.status === 'failed') {
-          const error = { payload: { error: result.errorCode, message: result.error || 'Request failed', retryable: result.retryable, outcomeUnknown: false, manualRetryRequired: checking } };
+          const error = { payload: { error: result.errorCode, message: result.error || 'Request failed', retryable: result.retryable, outcomeUnknown: false, manualRetryRequired: checking || result.manualRetryRequired } };
           failed(sending, error);
         } else if (checking && payload.retryAllowed === true) {
           // Only explicit confirmation that execution never started permits POST.

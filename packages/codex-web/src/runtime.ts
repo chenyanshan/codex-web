@@ -54,6 +54,7 @@ import {
   normalizeWorkBatchEvents,
   type CodexWebEvent,
 } from './event_model.js';
+import { THREAD_WRITER_CONFLICT, THREAD_WRITER_CONFLICT_MESSAGE, isThreadWriterConflictMessage } from './thread_writer_conflict.js';
 import type {
   CodexWebSessionSettingsStore,
   CodexWebStoredSessionSettings,
@@ -2356,6 +2357,12 @@ export class CodexWebRuntime {
     try {
       await this.resumeThreadWithSessionSettings(threadId, runtimeEnv, developerInstructions);
     } catch (error) {
+      // Resume precedes turn/start: an explicit writer-lock rejection means
+      // this submission did not run. A lost response remains uncertain.
+      if (error instanceof Error && 'rpcCode' in error
+        && isThreadWriterConflictMessage(error.message, threadId)) {
+        throw Object.assign(new Error(THREAD_WRITER_CONFLICT_MESSAGE), { code: THREAD_WRITER_CONFLICT });
+      }
       if (isMissingRolloutError(error)) {
         return;
       }

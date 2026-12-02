@@ -5853,6 +5853,27 @@ test('slash commands wait for the active turn without stopping its stream', asyn
   );
 });
 
+test('durable goal receipts use the canonical confirmation in the top-level session', async () => {
+  const session = { id: 'session_goal', cwd: '/repo', timeline: [
+    { id: 'canonical-user', kind: 'message', role: 'user', label: 'You', meta: 'command', text: '/goal Research' },
+    { id: 'canonical-goal', kind: 'message', role: 'system', label: '/goal', meta: 'set', text: 'Goal set: Research' },
+  ], thread: { turns: [] } };
+  const { api } = await loadAppHarness({ fetch: async (path, options) => {
+    assert.equal(path, '/api/sessions/session_goal/turns');
+    const body = typeof options.body === 'string' ? JSON.parse(options.body) : options.body;
+    return { ok: true, status: 200, json: async () => ({
+      submission: { id: body.submissionId, sessionId: session.id, status: 'submitted' },
+      result: { type: 'command', command: { name: 'goal', action: 'set', message: 'Goal set: Research' } },
+      session,
+    }) };
+  } });
+  Object.assign(api.state, { token: 'token', authSession: { id: 'auth_1' }, view: 'chat',
+    sessionId: session.id, currentSession: { id: session.id, cwd: '/repo' }, prompt: '/goal Research' });
+  await api.onComposerSubmit({ preventDefault() {} });
+  assert.deepEqual(Array.from(api.state.timeline, item => item.id), ['canonical-user', 'canonical-goal']);
+  assert.equal(api.state.submissionOutbox.size, 0);
+});
+
 test('active-turn slash commands do not consume ready attachments', async () => {
   const { api } = await loadAppHarness({
     fetch: async (path) => {
@@ -12230,6 +12251,35 @@ test('permanent submission conflicts are never automatically retried', async () 
   assert.equal(fetchCount, 1);
 });
 
+test('writer conflict is shown immediately and waits for manual retry instead of confirming forever', async () => {
+  let requests = 0;
+  const { api } = await loadAppHarness({
+    fetch: async () => {
+      requests++;
+      return { ok: false, status: 409, json: async () => ({ error: 'thread_writer_conflict',
+        message: 'This session is still in use by another Codex process. Wait for it to finish, then retry.',
+        retryable: true, outcomeUnknown: false, manualRetryRequired: true }) };
+    },
+  });
+  api.state.token = 'token';
+  api.state.authSession = { id: 'auth_1' };
+  api.state.view = 'chat';
+  api.state.sessionId = 'session_1';
+  api.state.currentSession = { id: 'session_1', cwd: '/repo' };
+  api.state.prompt = 'continue after disconnect';
+  await api.onComposerSubmit({ preventDefault() {} });
+  const [submission] = api.state.submissionOutbox.values();
+  assert.equal(submission.status, 'failed');
+  assert.equal(submission.manualRetryRequired, true);
+  assert.equal(submission.retryable, true);
+  assert.equal(submission.text, 'continue after disconnect');
+  const html = api.renderTimelineItem(api.state.timeline.find(item => item.submissionId === submission.id));
+  assert.match(html, /still in use by another Codex process/u);
+  assert.doesNotMatch(html, /Checking automatically/u);
+  await api.drainSubmissionOutbox({ force: true });
+  assert.equal(requests, 1);
+});
+
 test('turn conflicts remain retryable while other 409 responses do not', async () => {
   const { api } = await loadAppHarness({
     fetch: async () => ({
@@ -12688,7 +12738,7 @@ test('assistant final messages stay at the bottom after hidden timeline work upd
   assert.match(api.renderTimelineItem(api.state.timeline.at(-1)), /Final response/u);
 });
 
-test('session status ignores stale in-progress history when activeTurnId is missing', async () => {
+test('unobserved in-progress history is unconfirmed without resurrecting a stream or reporting completion', async () => {
   const { api } = await loadAppHarness();
   const session = {
     id: 'session_restarted',
@@ -12710,7 +12760,25 @@ test('session status ignores stale in-progress history when activeTurnId is miss
   assert.equal(result.activeTurnId, null);
   assert.equal(api.state.pendingTurn, false);
   assert.equal(api.state.turnId, null);
+  assert.equal(api.composerStatusLabel(), 'Status awaiting sync');
+  assert.equal(api.state.statusTone, 'warn');
+  assert.equal(result.terminalTurnId, null);
+  const confirmed = api.syncRuntimeStatusFromSession({ ...session, thread: { turns: [{ id: 'turn_running', status: 'completed' }] } });
   assert.equal(api.composerStatusLabel(), 'Ready');
+  assert.equal(confirmed.terminalTurnId, 'turn_running');
+});
+
+test('a fresh execution summary takes precedence over older hydrated turn history', async () => {
+  const { api } = await loadAppHarness();
+  api.state.status = 'Ready';
+  const session = { id: 'session_restarted', activeTurnId: null,
+    latestTurn: { id: 'new_turn', status: 'inProgress' },
+    thread: { turns: [{ id: 'old_turn', status: 'completed', items: [] }] } };
+  const result = api.syncRuntimeStatusFromSession(session);
+  assert.equal(api.state.status, 'Status awaiting sync');
+  assert.equal(result.terminalTurnId, null);
+  assert.equal(api.state.turnId, null);
+  assert.equal(api.state.pendingTurn, false);
 });
 
 test('a stale terminal event cannot finish the current running turn', async () => {
@@ -19547,7 +19615,7 @@ test('session refresh restores running status when backend reports an active tur
   assert.ok(fetchCalls.includes('/api/turns/turn_active/events'));
 });
 
-test('session refresh ignores in-progress history without an active marker after restart', async () => {
+test('session refresh warns about unconfirmed execution without reconnecting stale history after restart', async () => {
   const fetchCalls = [];
   const { api } = await loadAppHarness({
     fetch: async (path) => {
@@ -19594,9 +19662,9 @@ test('session refresh ignores in-progress history without an active marker after
 
   assert.equal(api.state.pendingTurn, false);
   assert.equal(api.state.turnId, null);
-  assert.equal(api.state.status, 'Ready');
-  assert.equal(api.state.statusTone, 'success');
-  assert.equal(api.renderComposerStatus(), '<div class="composer-status" data-tone="success" role="status" aria-live="polite" aria-atomic="true"><span>Ready</span></div>');
+  assert.equal(api.state.status, 'Status awaiting sync');
+  assert.equal(api.state.statusTone, 'warn');
+  assert.equal(api.renderComposerStatus(), '<div class="composer-status" data-tone="warn" role="status" aria-live="polite" aria-atomic="true"><span>Status awaiting sync</span></div>');
   assert.equal(fetchCalls.includes('/api/turns/turn_stale/events'), false);
 });
 

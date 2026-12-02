@@ -6,8 +6,7 @@
 }
 
 .long-message-toolbar,
-.long-message-actions,
-.long-message-nav {
+.long-message-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -28,6 +27,8 @@
 }
 
 .long-message-page {
+  position: relative;
+  overflow-anchor: none;
   box-sizing: border-box;
   block-size: clamp(128px, 38dvh, 320px);
   max-width: 100%;
@@ -41,30 +42,21 @@
   background: var(--code-bg);
   color: var(--code-text);
   font: var(--message-font-size, 13px)/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  white-space: pre-wrap;
+  white-space: normal;
   overflow-wrap: anywhere;
   tab-size: 4;
 }
 
-.long-message-nav {
-  justify-content: flex-start;
-  font-variant-numeric: tabular-nums;
-}
-
-.long-message-page-number {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.long-message-page-number input {
-  width: 4.5em;
-  min-height: 44px;
-  padding-inline: 6px;
-  font-size: 16px;
-  font-variant-numeric: tabular-nums;
+.long-message-page pre {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .long-message-reader button {
@@ -102,11 +94,7 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .long-message-reader button,
-  .long-message-page-number input {
+  .long-message-reader button {
     min-height: 32px;
-  }
-  .long-message-page-number input {
-    font-size: 13px;
   }
 }

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { THREAD_WRITER_CONFLICT, THREAD_WRITER_CONFLICT_MESSAGE, isThreadWriterConflictMessage } from './thread_writer_conflict.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { withFileLock } from './file_lock.js';
@@ -32,6 +33,7 @@ export interface CodexWebSessionSubmissionError {
   message: string;
   retryable: boolean;
   outcomeUnknown?: boolean;
+  manualRetryRequired?: boolean;
   activeTurnId?: string;
 }
 
@@ -219,6 +221,15 @@ function submissionKey(ownerUserId: string, submissionId: string): string {
 }
 
 function normalizeRecord(record: CodexWebSessionSubmissionRecord): CodexWebSessionSubmissionRecord {
+  // Older versions classified this definite pre-start rejection as an unknown
+  // outcome. Repair only its exact stored signature, never lost responses.
+  if (record.status === 'outcome_unknown' && record.operation === 'start'
+    && !record.turnId && !record.result && record.error?.code === 'submission_failed'
+    && isThreadWriterConflictMessage(record.error.message, record.runtimeSessionId || '')) {
+    record = { ...record, status: 'failed', turnBaseline: null,
+      error: { code: THREAD_WRITER_CONFLICT, message: THREAD_WRITER_CONFLICT_MESSAGE,
+        retryable: true, outcomeUnknown: false, manualRetryRequired: true } };
+  }
   const status = record.status === 'failed' && record.error?.outcomeUnknown === true
     ? 'outcome_unknown'
     : isSubmissionStatus(record.status) ? record.status : 'failed';
@@ -334,6 +345,7 @@ function normalizeError(value: unknown): CodexWebSessionSubmissionError | null {
     message,
     retryable: value.retryable === true,
     outcomeUnknown: value.outcomeUnknown === true,
+    ...(value.manualRetryRequired === true ? { manualRetryRequired: true } : {}),
     activeTurnId: nullableString(value.activeTurnId) || undefined,
   };
 }

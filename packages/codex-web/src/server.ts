@@ -21,6 +21,7 @@ import path from 'node:path';
 import { URL } from 'node:url';
 import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
+import { THREAD_WRITER_CONFLICT, THREAD_WRITER_CONFLICT_MESSAGE } from './thread_writer_conflict.js';
 import {
   canCreateProjectSession,
   effectiveProjectGrant,
@@ -3160,6 +3161,7 @@ async function advanceSessionSubmission({
           message: normalizedError.message,
           retryable,
           outcomeUnknown,
+          ...(normalizedError.manualRetryRequired ? { manualRetryRequired: true } : {}),
           ...(normalizedError.activeTurnId ? { activeTurnId: normalizedError.activeTurnId } : {}),
         },
         updatedAt: new Date().toISOString(),
@@ -3783,6 +3785,11 @@ function normalizeSubmissionExecutionError(error: unknown): HttpError {
   if (isHttpError(error)) {
     return error;
   }
+  if (error instanceof Error && 'code' in error && error.code === THREAD_WRITER_CONFLICT) {
+    return Object.assign(createHttpError(409, THREAD_WRITER_CONFLICT, THREAD_WRITER_CONFLICT_MESSAGE), {
+      retryable: true, manualRetryRequired: true,
+    });
+  }
   if (error instanceof Error && 'code' in error && error.code === 'app_server_response_uncertain') {
     return createHttpError(
       503,
@@ -3819,7 +3826,7 @@ function normalizeSubmissionExecutionError(error: unknown): HttpError {
 
 function isRetryableSubmissionError(error: HttpError): boolean {
   if (error.code === 'app_server_response_uncertain') return false;
-  return error.statusCode >= 500
+  return error.code === THREAD_WRITER_CONFLICT || error.statusCode >= 500
     || error.code === 'turn_conflict'
     || error.code === 'session_busy'
     || error.code === 'active_turn_not_steerable'
@@ -8540,6 +8547,7 @@ interface HttpError extends Error {
   activeTurnId?: string;
   retryable?: boolean;
   outcomeUnknown?: boolean;
+  manualRetryRequired?: boolean;
   stage?: string;
 }
 
@@ -8615,6 +8623,7 @@ function writeErrorResponse({
         ...(error.activeTurnId ? { activeTurnId: error.activeTurnId } : {}),
         ...(typeof error.retryable === 'boolean' ? { retryable: error.retryable } : {}),
         ...(typeof error.outcomeUnknown === 'boolean' ? { outcomeUnknown: error.outcomeUnknown } : {}),
+        ...(error.manualRetryRequired ? { manualRetryRequired: true } : {}),
       });
     }
     return;
