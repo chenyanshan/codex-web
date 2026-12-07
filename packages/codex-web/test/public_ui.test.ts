@@ -20527,3 +20527,35 @@ test('card popovers clamp to the viewport, support keyboard focus and release ev
   controller.close();
   assert.equal(subscriptions.size, 0, 'route/render teardown aborts the whole listener scope');
 });
+
+test('session list omits transient restoring-connection banner while keeping retry on actual auth failure', async () => {
+  let resolveAuth;
+  let failFirst = false;
+  const { api } = await loadAppHarness({
+    fetch: (path) => {
+      if (path === '/api/auth/me') {
+        if (failFirst) return Promise.reject(new TypeError('network down'));
+        return new Promise((resolve) => { resolveAuth = resolve; });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ items: [], settings: {}, models: [], projects: [] }) });
+    },
+  });
+  api.state.token = 'stored-token';
+  api.state.authSession = { id: 'cached', principal: { mode: 'single', isAdmin: true } };
+  const cachedSession = { id: 's1', title: 'Cached session', cwd: '/repo', updatedAt: 1000, lastInputAt: 1000, settings: {} };
+  api.state.sessions = [cachedSession];
+  api.state.sessionsByScope.all = [cachedSession];
+  api.state.sessionsLoadedByScope.all = true;
+  const restorePromise = api.restoreAuth();
+  const pendingHtml = api.renderSessionCards();
+  assert.doesNotMatch(pendingHtml, /Restoring connection|retry-auth-button|session-list-error/u);
+  assert.match(pendingHtml, /Cached session/u);
+  resolveAuth({ ok: true, status: 200, json: async () => ({ session: { id: 'live', principal: { mode: 'single', isAdmin: true } } }) });
+  await restorePromise;
+
+  failFirst = true;
+  await api.restoreAuth();
+  const failedHtml = api.renderSessionCards();
+  assert.match(failedHtml, /Connection could not be restored\.|retry-auth-button/u);
+  assert.doesNotMatch(failedHtml, /Restoring connection/u);
+});

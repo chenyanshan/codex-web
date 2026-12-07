@@ -2449,8 +2449,8 @@ function renderSessionCards() {
   markVisibleSessionResultRead();
   const sessions = sortedSessions();
   const auth = AUTH_RECOVERY.restoreFeedback();
-  const authFeedback = auth.pending || auth.failed
-    ? `<div class="session-list-error" role="status"><span>${escapeHtml(t(auth.pending ? 'Restoring connection...' : 'Connection could not be restored.'))}</span><button class="ghost compact-button" type="button" id="retry-auth-button"${auth.pending ? ' disabled' : ''}>${escapeHtml(t('Retry connection'))}</button></div>`
+  const authFeedback = auth.failed
+    ? `<div class="session-list-error" role="status"><span>${escapeHtml(t('Connection could not be restored.'))}</span><button class="ghost compact-button" type="button" id="retry-auth-button"${auth.pending ? ' disabled' : ''}>${escapeHtml(t(auth.pending ? 'Retrying...' : 'Retry connection'))}</button></div>`
     : '';
   if (!sessions.length) {
     if (authFeedback) return authFeedback;
