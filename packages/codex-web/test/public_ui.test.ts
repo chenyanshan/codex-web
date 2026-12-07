@@ -3817,26 +3817,20 @@ test('Chinese language localization leaves dynamic names and drafts untouched', 
   };
   api.state.sessionId = 'session_1';
   api.state.selectedProjectLabel = 'Send';
-  api.state.queuedMessages = new Map([
-    ['session_1', [{ id: 'queued_1', text: 'Send', status: 'pending' }]],
-  ]);
 
   const sessionListHtml = api.renderSessionList().innerHTML;
   assert.match(sessionListHtml, /<span class="project-rail-item-main" data-i18n-skip>Send<\/span>/u);
   assert.match(sessionListHtml, /<span class="session-project" data-i18n-skip>Send<\/span>/u);
   assert.match(sessionListHtml, /<span class="session-title" data-i18n-skip>Send<\/span>/u);
-  assert.match(sessionListHtml, /<button class="ghost compact-button session-archive"[^>]*aria-label="归档"/u);
+  assert.match(sessionListHtml, /<button class="ghost session-card-menu-button"[^>]*aria-label="更多操作"/u);
   assert.doesNotMatch(sessionListHtml, /<span class="session-project">发送<\/span>/u);
   assert.doesNotMatch(sessionListHtml, /<span class="session-title">发送<\/span>/u);
 
   const chatHtml = api.renderChat().innerHTML;
   assert.match(chatHtml, /<span>目标进行中<\/span>/u);
   assert.match(chatHtml, /<span class="goal-objective">Send<\/span>/u);
-  assert.match(chatHtml, /<span class="queued-message-text" data-i18n-skip>Send<\/span>/u);
-  assert.match(chatHtml, /aria-label="删除排队消息"/u);
   assert.doesNotMatch(chatHtml, /<span>Goal active<\/span>/u);
   assert.doesNotMatch(chatHtml, /<span class="goal-objective">发送<\/span>/u);
-  assert.doesNotMatch(chatHtml, /<span class="queued-message-text">发送<\/span>/u);
 
 });
 
@@ -3901,8 +3895,8 @@ test('Chinese session list skips bulk localization when returning from chat', as
   assert.match(html, /<main class="session-list" aria-busy="false" data-session-list-query="\/api\/sessions" data-i18n-skip>/u);
   assert.match(html, /<nav class="project-rail-list" data-i18n-skip>/u);
   assert.match(html, /<span class="project-rail-item-main">所有会话<\/span>/u);
-  assert.match(html, /<button class="ghost compact-button session-archive"[^>]*aria-label="归档"/u);
-  assert.match(html, /<button class="ghost compact-button session-favorite"[^>]*aria-label="收藏"/u);
+  assert.match(html, /<button class="ghost session-card-menu-button"[^>]*aria-label="更多操作"/u);
+  assert.match(html, /<button class="ghost session-card-menu-button"[^>]*aria-label="更多操作"/u);
   assert.match(html, /<span class="session-title" data-i18n-skip>Send 0<\/span>/u);
   assert.doesNotMatch(html, /<span class="session-title" data-i18n-skip>发送 0<\/span>/u);
 });
@@ -4032,9 +4026,6 @@ test('Chinese dynamic chat subcomponents localize fixed labels without translati
   api.state.view = 'chat';
   api.state.sessionId = 'session_1';
   api.state.currentSession = { id: 'session_1', cwd: '/repo/Send', settings: { metadata: {} } };
-  api.state.queuedMessages = new Map([
-    ['session_1', [{ id: 'queued_1', text: 'Send queued', status: 'pending' }]],
-  ]);
   api.state.composerAttachments = [{
     id: 'local_att_1',
     status: 'ready',
@@ -4061,8 +4052,6 @@ test('Chinese dynamic chat subcomponents localize fixed labels without translati
 
   const html = api.renderChat().innerHTML;
 
-  assert.match(html, /<span class="queued-message-text" data-i18n-skip>Send queued<\/span>/u);
-  assert.match(html, /aria-label="删除排队消息"[^>]*>删除<\/button>/u);
   assert.match(html, /<span class="attachment-name" data-i18n-skip>Send\.txt<\/span>/u);
   assert.match(html, /<span class="attachment-status">已保存<\/span>/u);
   assert.match(html, /aria-label="移除 Send\.txt"/u);
@@ -4071,7 +4060,6 @@ test('Chinese dynamic chat subcomponents localize fixed labels without translati
   assert.match(html, /<span class="card-kind">运行中<\/span>/u);
   assert.match(html, /<strong>命令<\/strong>/u);
   assert.match(html, /<strong>审批<\/strong>/u);
-  assert.doesNotMatch(html, /发送 queued/u);
   assert.doesNotMatch(html, /发送\.txt/u);
 });
 
@@ -4190,7 +4178,7 @@ test('message input uses a roomy wrapped editor and keeps bounded auto-growth', 
   assert.match(app, /const PROMPT_EXPAND_LINE_THRESHOLD = 4;/u);
   assert.match(app, /class="composer-wrap \$\{composerClassName\}\$\{centeredClassName\}"/u);
   assert.match(app, /class="composer bg-shared ring-theme \$\{composerClassName\}\$\{centeredClassName\}"/u);
-  assert.match(uiKit, /class="message-editor-shell \$\{className\}"/u);
+  assert.match(uiKit, /class="message-editor-shell \$\{context\.composerStateClassName\(\)\}"/u);
   assert.match(styles, /\.compact-composer-row textarea\s*\{[^}]*min-height:\s*64px;/su);
   assert.match(styles, /\.compact-composer-row textarea\s*\{[^}]*max-height:\s*160px;/su);
   assert.match(styles, /\.compact-composer-row textarea\s*\{[^}]*overflow-y:\s*auto;/su);
@@ -4209,7 +4197,7 @@ test('message input uses a roomy wrapped editor and keeps bounded auto-growth', 
   assert.match(styles, /@media \(hover:\s*none\)[\s\S]*\.compact-composer-row\s*\{[^}]*grid-template-columns:\s*44px minmax\(0,\s*1fr\) 44px;/su);
   assert.match(styles, /@media \(hover:\s*none\)[\s\S]*\.message-editor-shell:not\(\.is-expanded\) textarea\s*\{[^}]*min-height:\s*44px;/su);
   assert.match(styles, /@media \(hover:\s*none\)[\s\S]*\.composer\.is-centered \.message-editor-shell:not\(\.is-expanded\) textarea\s*\{[^}]*min-height:\s*92px;/su);
-  assert.match(styles, /@media \(hover:\s*none\)[\s\S]*\.composer\.is-expanded \.composer-trailing-controls\s*\{[^}]*position:\s*absolute;/su);
+  assert.match(styles, /@media \(hover:\s*none\)[\s\S]*\.composer\.is-expanded \.composer-trailing-controls\s*\{[^}]*position:\s*static;/su);
   assert.match(styles, /\.icon-button\[hidden\]\s*\{[^}]*display:\s*none;/su);
   assert.match(styles, /\.icon-button,\s*\.compact-send,\s*\.compact-refresh\s*\{[^}]*min-height:\s*38px;/su);
   assert.match(styles, /\.icon-button,\s*\.compact-send,\s*\.compact-refresh\s*\{[^}]*padding:\s*0 8px;/su);
@@ -4335,6 +4323,9 @@ test('narrow desktop prompt paste uploads clipboard files through the attachment
   api.state.sessionId = 'session_1';
   api.state.currentSession = { id: 'session_1', cwd: '/repo', settings: { metadata: {} } };
   api.state.prompt = 'Keep this text';
+  api.state.pendingTurn = true;
+  api.state.turnId = 'turn_running';
+  api.state.status = 'Turn running';
 
   let textPastePrevented = false;
   const textHandled = await api.handlePromptPaste({
@@ -4365,6 +4356,9 @@ test('narrow desktop prompt paste uploads clipboard files through the attachment
   assert.equal(api.isDesktopLayout(), false);
   assert.equal(filesHandled, true);
   assert.equal(filePastePrevented, true);
+  assert.equal(api.state.status, 'Turn running');
+  assert.equal(api.state.pendingTurn, true);
+  assert.doesNotMatch(api.renderChat().innerHTML, /id="attach-button"[^>]*disabled/u);
   assert.equal(api.state.prompt, 'Keep this text');
   assert.equal(JSON.stringify(uploadRequests), JSON.stringify([['pasted-image.png'], ['pasted-notes.txt']]));
   assert.equal(JSON.stringify(api.state.composerAttachments.map((attachment) => ({
@@ -4532,7 +4526,7 @@ test('hydrated user messages hide attachment prompt metadata and render attachme
   assert.doesNotMatch(html, /localImage/u);
 });
 
-test('mobile composer keeps the WeChat-style row while desktop retains the svg toolbar', async () => {
+test('mobile and desktop composers share the tactile toolbar and preserve expansion', async () => {
   const { api } = await loadAppHarness();
 
   api.state.view = 'chat';
@@ -4547,8 +4541,8 @@ test('mobile composer keeps the WeChat-style row while desktop retains the svg t
   assert.match(shortHtml, /class="chat-header-actions"[\s\S]*id="settings-toggle"[^>]*>[\s\S]*class="button-icon button-icon-more"[\s\S]*<\/button>/u);
   assert.match(shortHtml, /id="attach-button"[^>]*aria-label="Attach files"[\s\S]*class="button-icon"[\s\S]*<\/button>/u);
   assert.match(shortHtml, /class="message-editor-shell [^"]*"/u);
-  assert.match(shortHtml, /class="compact-composer-row"[\s\S]*class="composer-leading-controls"[\s\S]*id="attach-button"[\s\S]*class="message-editor-shell [^"]*"[\s\S]*<textarea id="prompt-input"[\s\S]*class="composer-trailing-controls"[\s\S]*id="send-button"[^>]*aria-label="Send"/u);
-  assert.doesNotMatch(shortHtml, /id="composer-refresh-button"|class="composer-toolbar"/u);
+  assert.match(shortHtml, /class="compact-composer-row"[\s\S]*class="message-editor-shell [^"]*"[\s\S]*<textarea id="prompt-input"[\s\S]*class="composer-leading-controls"[\s\S]*id="attach-button"[\s\S]*class="composer-trailing-controls"[\s\S]*id="send-button"[^>]*aria-label="Send"/u);
+  assert.match(shortHtml, /class="composer-toolbar"[\s\S]*id="composer-refresh-button"/u);
   assert.match(shortHtml, /class="composer-wrap "/u);
   const shortComposerHtml = shortHtml.match(/<form class="composer[\s\S]*?<\/form>/u)?.[0] || '';
   assert.doesNotMatch(shortComposerHtml, /id="settings-toggle"/u);
@@ -4576,7 +4570,7 @@ test('mobile composer keeps the WeChat-style row while desktop retains the svg t
   assert.match(expandedHtml, /<div class="composer-leading-controls">[\s\S]*id="composer-expand-button"[\s\S]*class="button-icon"[\s\S]*<\/div>/u);
   assert.doesNotMatch(expandedHtml, /id="attach-button"/u);
   assert.match(expandedHtml, /<div class="message-editor-shell is-expanded"[\s\S]*<textarea id="prompt-input"[\s\S]*<div class="composer-trailing-controls"[\s\S]*id="send-button"[^>]*aria-label="Send"/u);
-  assert.doesNotMatch(expandedHtml, /id="composer-refresh-button"|class="composer-toolbar"/u);
+  assert.match(expandedHtml, /class="composer-toolbar"[\s\S]*id="composer-refresh-button"/u);
   assert.match(expandedHtml, /<textarea id="prompt-input"[\s\S]*id="send-button"/u);
 
   const { api: desktopApi, context: desktopContext } = await loadAppHarness({ viewportWidth: 900, viewportHeight: 844, desktopPointer: true });
@@ -4590,7 +4584,7 @@ test('mobile composer keeps the WeChat-style row while desktop retains the svg t
   assert.match(desktopHtml, /class="composer-toolbar"[\s\S]*id="attach-button"[\s\S]*id="composer-refresh-button"[\s\S]*id="send-button"/u);
 });
 
-test('new-session composer replaces refresh with model and thinking effort settings', async () => {
+test('new-session composer offers selectable model and thinking effort alongside refresh', async () => {
   const { api, context } = await loadAppHarness({
     viewportWidth: 900,
     viewportHeight: 844,
@@ -4619,7 +4613,7 @@ test('new-session composer replaces refresh with model and thinking effort setti
 
   let html = context.document.querySelector('#app').innerHTML;
   assert.match(html, /id="new-session-settings-button"[^>]*aria-label="Model and thinking effort"/u);
-  assert.doesNotMatch(html, /id="composer-refresh-button"/u);
+  assert.match(html, /id="composer-refresh-button"/u);
   assert.doesNotMatch(html, /class="new-session-settings-popover"/u);
 
   context.document.querySelector('#new-session-settings-button').click();
@@ -4649,7 +4643,7 @@ test('new-session composer replaces refresh with model and thinking effort setti
   mobileApi.state.newSessionSettingsOpen = true;
   mobileApi.applyLanguage('zh-CN');
   const mobileHtml = mobileApi.renderChat().innerHTML;
-  assert.match(mobileHtml, /class="composer-leading-controls"[\s\S]*id="attach-button"[\s\S]*class="composer-trailing-controls has-new-session-settings"[\s\S]*id="new-session-settings-button"[\s\S]*id="send-button"/u);
+  assert.match(mobileHtml, /class="composer-leading-controls"[\s\S]*id="attach-button"[\s\S]*id="new-session-settings-button"[\s\S]*class="composer-trailing-controls"[\s\S]*id="send-button"/u);
   assert.match(mobileHtml, /aria-label="模型与思考强度"/u);
   assert.match(mobileHtml, /<label for="new-session-reasoning-select">思考强度<\/label>/u);
 
@@ -4862,6 +4856,7 @@ test('composer steers an active turn instead of queueing and interrupting it', a
   api.state.turnId = 'turn_1';
   api.state.prompt = 'Follow-up while running';
 
+  api.state.composerAttachments = [{ id: 'local', status: 'ready', fileName: 'notes.txt', uploaded: { id: 'att', fileName: 'notes.txt', localPath: '/repo/notes.txt', kind: 'file' } }];
   await api.onComposerSubmit({
     preventDefault() {},
   });
@@ -4870,12 +4865,14 @@ test('composer steers an active turn instead of queueing and interrupting it', a
   assert.equal(fetchCalls[0]?.options.method, 'POST');
   const steerBody = JSON.parse(fetchCalls[0]?.options.body);
   assert.match(steerBody.submissionId, /^steer:/u);
+  assert.deepEqual(steerBody.attachmentIds, ['att']);
+  assert.equal(steerBody.attachments[0].localPath, '/repo/notes.txt');
   assert.equal(steerBody.text, 'Follow-up while running');
   assert.equal(fetchCalls.some((call) => call.path.includes('/interrupt')), false);
   assert.equal(api.state.pendingTurn, true);
   assert.equal(api.state.turnId, 'turn_1');
   assert.equal(api.state.prompt, '');
-  assert.equal(api.queuedMessagesForCurrentSession().length, 0);
+  assert.equal('queuedMessages' in api.state, false);
   assert.equal(api.state.timeline.at(-1)?.text, 'Follow-up while running');
   assert.equal(api.state.timeline.at(-1)?.turnId, 'turn_1');
   assert.equal(api.state.timeline.at(-1)?.deliveryLabel, 'Server received');
@@ -4885,7 +4882,7 @@ test('composer steers an active turn instead of queueing and interrupting it', a
   assert.doesNotMatch(html, /class="queued-message-row"|data-queued-message-id=/u);
 });
 
-test('rejected active-turn input stays in the conversation and retries with the same identity', async () => {
+test('rejected active-turn input restores the draft and attachments without queueing', async () => {
   const cases = [
     { field: 'error', code: 'active_turn_not_steerable' },
     { field: 'code', code: 'activeTurnNotSteerable' },
@@ -4922,7 +4919,7 @@ test('rejected active-turn input stays in the conversation and retries with the 
     });
 
     api.state.token = 'token';
-    api.state.authSession = { id: 'auth_1' };
+    api.state.authSession = { id: 'auth_1', principal: { mode: 'single', isAdmin: true } };
     api.state.view = 'chat';
     api.state.sessionId = 'session_1';
     api.state.currentSession = { id: 'session_1', cwd: '/repo' };
@@ -4930,6 +4927,7 @@ test('rejected active-turn input stays in the conversation and retries with the 
     api.state.turnId = 'turn_1';
     api.state.prompt = `Wait for ${testCase.code}`;
 
+    api.state.composerAttachments = [{ id: 'local', status: 'ready', fileName: 'notes.txt', uploaded: { id: 'att', fileName: 'notes.txt', localPath: '/repo/notes.txt', kind: 'file' } }];
     await api.onComposerSubmit({ preventDefault() {} });
 
     assert.deepEqual(fetchCalls.map((call) => call.path), ['/api/sessions/session_1/turns']);
@@ -4937,23 +4935,18 @@ test('rejected active-turn input stays in the conversation and retries with the 
     assert.equal(fetchCalls.some((call) => call.path.includes('/interrupt')), false);
     assert.equal(api.state.pendingTurn, true);
     assert.equal(api.state.turnId, 'turn_1');
-    assert.equal(api.state.prompt, '');
-    assert.equal(api.queuedMessagesForCurrentSession().length, 0);
-    assert.equal(api.state.timeline.filter((item) => item.text === `Wait for ${testCase.code}`).length, 1);
-    const [entry] = [...api.state.submissionOutbox.values()];
-    assert.equal(entry.manualRetryRequired, true);
-    assert.equal(entry.outcomeKnown, true);
-    assert.equal(entry.retryable, true);
-    assert.equal(entry.status, 'failed');
-    assert.match(api.renderChat().innerHTML, /Could not add to the current turn/u);
-    assert.doesNotMatch(api.renderChat().innerHTML, /queued-message-row|composer-error/u);
-    await api.drainSubmissionOutbox({ force: true });
-    assert.equal(fetchCalls.length, 1, 'known rejection waits for manual retry, not an automatic queue');
-    accept = true;
-    await api.retrySubmission(entry.id);
-    assert.equal(JSON.parse(fetchCalls[1].options.body).submissionId, entry.id);
+    assert.equal(api.state.prompt, `Wait for ${testCase.code}`);
+    assert.equal(api.state.composerAttachments[0].uploaded.id, 'att');
+    assert.equal(api.state.timeline.filter(item => item.submissionId).length, 0);
     assert.equal(api.state.submissionOutbox.size, 0);
-    assert.equal(api.state.timeline.filter((item) => item.text === entry.text).length, 1);
+    assert.match(api.state.error, /Your draft is preserved/u);
+    assert.doesNotMatch(api.renderChat().innerHTML, /queued-message-row/u);
+    await api.drainSubmissionOutbox({ force: true });
+    assert.equal(fetchCalls.length, 1, 'known rejection never retries automatically');
+    accept = true;
+    await api.onComposerSubmit({ preventDefault() {} });
+    assert.equal(api.state.submissionOutbox.size, 0);
+    assert.equal(api.state.timeline.filter((item) => item.text === `Wait for ${testCase.code}`).length, 1);
     assert.equal(api.state.timeline.at(-1)?.deliveryLabel, 'Server received');
     assert.equal(api.state.turnId, 'turn_1');
   }
@@ -4979,7 +4972,7 @@ test('running input with no browser turn ID is submitted immediately and preserv
   assert.equal(calls[0].options.method, 'POST');
   const body = JSON.parse(calls[0].options.body);
   assert.match(body.submissionId, /^steer:/u);
-  assert.equal(api.queuedMessagesForCurrentSession().length, 0);
+  assert.equal('queuedMessages' in api.state, false);
   assert.equal(api.state.pendingTurn, true, 'missing turn ID does not mean the task stopped');
   assert.equal(api.state.timeline.at(-1)?.text, body.text);
   assert.equal(api.state.submissionOutbox.get(body.submissionId).status, 'outcome_unknown');
@@ -4995,7 +4988,7 @@ test('running input with no browser turn ID is submitted immediately and preserv
 test('a rejected running input after navigation stays with its original session', async () => {
   let respond;
   const { api } = await loadAppHarness({ fetch: () => new Promise(resolve => { respond = resolve; }) });
-  Object.assign(api.state, { token: 'token', authSession: { id: 'auth_1' }, view: 'chat', sessionId: 'one',
+  Object.assign(api.state, { token: 'token', authSession: { id: 'auth_1', principal: { mode: 'single', isAdmin: true } }, view: 'chat', sessionId: 'one',
     currentSession: { id: 'one', cwd: '/repo' }, pendingTurn: true, turnId: 'turn_one', prompt: 'Input for one' });
   const sending = api.onComposerSubmit({ preventDefault() {} });
   await flushMicrotasks();
@@ -5012,9 +5005,10 @@ test('a rejected running input after navigation stays with its original session'
   assert.equal(api.state.error, 'Session two feedback');
   assert.equal(api.state.timeline.length, 1);
   assert.equal(api.state.timeline[0].text, 'Only session two');
-  assert.equal(api.state.queuedMessages.size, 0);
-  assert.equal(api.state.submissionOutbox.get(entry.id).sessionId, 'one');
-  assert.equal(api.state.submissionOutbox.get(entry.id).manualRetryRequired, true);
+  assert.equal('queuedMessages' in api.state, false);
+  assert.equal(api.state.submissionOutbox.has(entry.id), false);
+  api.restorePromptDraftForSession('one');
+  assert.equal(api.state.prompt, 'Input for one');
 });
 
 test('active-turn steer keeps a durable message when the network response fails', async () => {
@@ -5053,158 +5047,6 @@ test('active-turn steer keeps a durable message when the network response fails'
   assert.equal(api.state.prompt, 'Next draft stays here');
   assert.equal(api.state.pendingTurn, true);
   assert.equal(api.state.turnId, 'turn_1');
-});
-
-test('queued composer messages can be deleted before they are sent', async () => {
-  const { api } = await loadAppHarness();
-
-  api.state.token = 'token';
-  api.state.authSession = { id: 'auth_1' };
-  api.state.view = 'chat';
-  api.state.sessionId = 'session_1';
-  api.state.currentSession = { id: 'session_1', cwd: '/repo' };
-  api.enqueueQueuedMessage('session_1', 'Remove me');
-
-  const queued = api.queuedMessagesForCurrentSession();
-  assert.equal(queued.length, 1);
-  api.removeQueuedMessage('session_1', queued[0].id);
-
-  assert.equal(api.queuedMessagesForCurrentSession().length, 0);
-  assert.doesNotMatch(api.renderChat().innerHTML, /Remove me/u);
-});
-
-test('queued composer message hides from the delete row while it is being sent', async () => {
-  let resolveTurnRequest: (response: { ok: boolean; status: number; json: () => Promise<unknown> }) => void = () => {};
-  const fetchCalls = [];
-  const { api } = await loadAppHarness({
-    fetch: async (path, options = {}) => {
-      fetchCalls.push({ path, options });
-      if (path === '/api/sessions/session_1/turns') {
-        return new Promise((resolve) => {
-          resolveTurnRequest = resolve;
-        });
-      }
-      if (path === '/api/turns/turn_2/events') {
-        return {
-          ok: true,
-          status: 200,
-          body: {
-            getReader: () => ({
-              read: async () => ({ done: true }),
-            }),
-          },
-        };
-      }
-      throw new Error(`unexpected fetch ${path}`);
-    },
-  });
-
-  api.state.token = 'token';
-  api.state.authSession = { id: 'auth_1' };
-  api.state.view = 'chat';
-  api.state.sessionId = 'session_1';
-  api.state.currentSession = { id: 'session_1', cwd: '/repo' };
-  api.enqueueQueuedMessage('session_1', 'Queued now sending');
-
-  const sendPromise = api.sendNextQueuedMessage('session_1');
-  await flushMicrotasks();
-
-  assert.deepEqual(fetchCalls.map((call) => call.path), ['/api/sessions/session_1/turns']);
-  assert.equal(api.queuedMessagesForCurrentSession().length, 1);
-  assert.equal(api.queuedMessagesForCurrentSession()[0]?.sending, true);
-  const sendingHtml = api.renderChat().innerHTML;
-  assert.match(sendingHtml, /Queued now sending/u);
-  assert.doesNotMatch(sendingHtml, /class="queued-message-row"/u);
-  assert.doesNotMatch(sendingHtml, /data-queued-message-id=/u);
-
-  resolveTurnRequest({
-    ok: true,
-    status: 202,
-    json: async () => ({ turnId: 'turn_2' }),
-  });
-  await sendPromise;
-  await flushMicrotasks();
-
-  assert.equal(api.queuedMessagesForCurrentSession().length, 0);
-  assert.equal(JSON.parse(fetchCalls[0].options.body).text, 'Queued now sending');
-});
-
-test('turn completion sends the next queued message without interrupting the running turn', async () => {
-  const fetchCalls = [];
-  let eventRead = 0;
-  const { api } = await loadAppHarness({
-    fetch: async (path, options = {}) => {
-      fetchCalls.push({ path, options });
-      if (path === '/api/turns/turn_1/events') {
-        return {
-          ok: true,
-          status: 200,
-          body: {
-            getReader: () => ({
-              read: async () => {
-                eventRead += 1;
-                if (eventRead === 1) {
-                  return {
-                    done: false,
-                    value: new TextEncoder().encode('data: {"type":"turn.completed","turnId":"turn_1","status":"completed","sequence":1}\n\n'),
-                  };
-                }
-                return { done: true };
-              },
-            }),
-          },
-        };
-      }
-      if (path === '/api/sessions/session_1/turns') {
-        return {
-          ok: true,
-          status: 202,
-          json: async () => ({ turnId: 'turn_2' }),
-        };
-      }
-      if (path === '/api/sessions/session_1/status') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ session: { id: 'session_1', cwd: '/repo', settings: { metadata: {} }, thread: { turns: [] } } }),
-        };
-      }
-      if (path === '/api/turns/turn_2/events') {
-        return {
-          ok: true,
-          status: 200,
-          body: {
-            getReader: () => ({
-              read: async () => ({ done: true }),
-            }),
-          },
-        };
-      }
-      throw new Error(`unexpected fetch ${path}`);
-    },
-  });
-
-  api.state.token = 'token';
-  api.state.authSession = { id: 'auth_1' };
-  api.state.view = 'chat';
-  api.state.sessionId = 'session_1';
-  api.state.currentSession = { id: 'session_1', cwd: '/repo' };
-  api.state.pendingTurn = true;
-  api.state.turnId = 'turn_1';
-  api.enqueueQueuedMessage('session_1', 'Queued follow-up');
-
-  await api.streamTurnEvents('turn_1');
-  await flushMicrotasks();
-
-  assert.equal(fetchCalls[0]?.path, '/api/turns/turn_1/events');
-  assert.ok(fetchCalls.some((call) => call.path === '/api/sessions/session_1/status'));
-  assert.equal(fetchCalls.some((call) => call.path === '/api/sessions/session_1/timeline?limit=50'), false);
-  assert.ok(fetchCalls.some((call) => call.path === '/api/turns/turn_2/events'));
-  const queuedTurnRequest = fetchCalls.find((call) => call.path === '/api/sessions/session_1/turns');
-  assert.equal(api.state.pendingTurn, true);
-  assert.equal(api.state.turnId, 'turn_2');
-  assert.equal(api.queuedMessagesForCurrentSession().length, 0);
-  assert.equal(JSON.parse(queuedTurnRequest.options.body).text, 'Queued follow-up');
 });
 
 test('starting a new turn does not reuse the previous turn event sequence in the SSE request', async () => {
@@ -5402,186 +5244,6 @@ test('session refresh keeps a healthy active stream running when backend detail 
   assert.equal(api.state.turnId, 'turn_live');
   assert.equal(api.state.status, 'Turn running');
   assert.equal(api.renderComposerStatus(), '<div class="composer-status" data-tone="work" role="status" aria-live="polite" aria-atomic="true"><span>Working</span></div>');
-});
-
-test('stream completion without a terminal event refreshes session state and sends the next queued message', async () => {
-  const fetchCalls = [];
-  const { api } = await loadAppHarness({
-    fetch: async (path, options = {}) => {
-      fetchCalls.push({ path, options });
-      if (path === '/api/turns/turn_1/events') {
-        return {
-          ok: true,
-          status: 200,
-          body: {
-            getReader: () => ({
-              read: async () => ({ done: true }),
-            }),
-          },
-        };
-      }
-      if (path === '/api/sessions/session_1') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            session: {
-              id: 'session_1',
-              cwd: '/repo',
-              settings: { metadata: {} },
-              thread: {
-                turns: [
-                  {
-                    id: 'turn_1',
-                    status: 'completed',
-                    items: [
-                      { type: 'message', role: 'user', text: 'Question that just finished' },
-                      { type: 'message', role: 'assistant', text: 'Finished elsewhere' },
-                    ],
-                  },
-                ],
-              },
-            },
-          }),
-        };
-      }
-      if (path === '/api/sessions/session_1/turns') {
-        return {
-          ok: true,
-          status: 202,
-          json: async () => ({ turnId: 'turn_2' }),
-        };
-      }
-      if (path === '/api/turns/turn_2/events') {
-        return {
-          ok: true,
-          status: 200,
-          body: {
-            getReader: () => ({
-              read: async () => new Promise(() => {}),
-            }),
-          },
-        };
-      }
-      throw new Error(`unexpected fetch ${path}`);
-    },
-  });
-
-  api.state.token = 'token';
-  api.state.authSession = { id: 'auth_1' };
-  api.state.view = 'chat';
-  api.state.sessionId = 'session_1';
-  api.state.currentSession = { id: 'session_1', cwd: '/repo' };
-  api.state.pendingTurn = true;
-  api.state.turnId = 'turn_1';
-  api.enqueueQueuedMessage('session_1', 'Queued after silent stream end');
-
-  await api.streamTurnEvents('turn_1');
-  await flushMicrotasks();
-  await flushMicrotasks();
-
-  assert.equal(fetchCalls[0]?.path, '/api/turns/turn_1/events');
-  assert.ok(fetchCalls.some((call) => call.path === '/api/sessions/session_1/status'));
-  assert.ok(fetchCalls.some((call) => call.path === '/api/sessions/session_1/timeline?limit=50'));
-  assert.ok(fetchCalls.some((call) => call.path === '/api/turns/turn_2/events'));
-  const queuedTurnRequest = fetchCalls.find((call) => call.path === '/api/sessions/session_1/turns');
-  assert.equal(api.state.pendingTurn, true);
-  assert.equal(api.state.turnId, 'turn_2');
-  assert.equal(api.queuedMessagesForCurrentSession().length, 0);
-  assert.equal(JSON.parse(queuedTurnRequest.options.body).text, 'Queued after silent stream end');
-});
-
-test('queued follow-up waits for a running turn after tool batches complete', async () => {
-  const fetchCalls = [];
-  const { api } = await loadAppHarness({
-    fetch: async (path, options = {}) => {
-      fetchCalls.push({ path, options });
-      throw new Error(`unexpected fetch ${path}`);
-    },
-  });
-
-  api.state.token = 'token';
-  api.state.authSession = { id: 'auth_1' };
-  api.state.view = 'chat';
-  api.state.sessionId = 'session_1';
-  api.state.currentSession = { id: 'session_1', cwd: '/repo' };
-  api.state.pendingTurn = true;
-  api.state.turnId = 'turn_1';
-  api.enqueueQueuedMessage('session_1', 'Take this new direction');
-
-  let assistantEntry = null;
-  assistantEntry = api.applyTurnEvent({
-    type: 'turn.started',
-    turnId: 'turn_1',
-    threadId: 'session_1',
-  }, assistantEntry);
-  assistantEntry = api.applyTurnEvent({
-    type: 'batch.started',
-    turnId: 'turn_1',
-    batchId: 'batch_1',
-    kind: 'command',
-    title: 'npm test',
-  }, assistantEntry);
-
-  api.applyTurnEvent({
-    type: 'batch.completed',
-    turnId: 'turn_1',
-    batchId: 'batch_1',
-    status: 'completed',
-  }, assistantEntry);
-
-  await flushMicrotasks();
-  await flushMicrotasks();
-
-  assert.deepEqual(fetchCalls, []);
-  assert.equal(api.state.turnId, 'turn_1');
-  assert.equal(api.state.pendingTurn, true);
-  assert.equal(api.queuedMessagesForCurrentSession().length, 1);
-  assert.equal(api.queuedMessagesForCurrentSession()[0]?.text, 'Take this new direction');
-});
-
-test('queued follow-up waits through active-turn approval resolution without interrupting', async () => {
-  const fetchCalls = [];
-  const { api } = await loadAppHarness({
-    fetch: async (path) => {
-      fetchCalls.push(path);
-      throw new Error(`unexpected fetch ${path}`);
-    },
-  });
-  api.state.token = 'token';
-  api.state.authSession = { id: 'auth_1' };
-  api.state.view = 'chat';
-  api.state.sessionId = 'session_1';
-  api.state.currentSession = { id: 'session_1', cwd: '/repo', activeTurnId: 'turn_1' };
-  api.state.pendingTurn = true;
-  api.state.turnId = 'turn_1';
-  api.state.status = 'Turn running';
-  api.state.statusTone = 'warn';
-  api.enqueueQueuedMessage('session_1', 'Wait for the running turn');
-
-  api.applyTurnEvent({
-    type: 'approval.requested',
-    turnId: 'turn_1',
-    approvalId: 'approval_1',
-    approvalKind: 'command',
-    summary: {},
-  }, null);
-  api.applyTurnEvent({
-    type: 'approval.resolved',
-    turnId: 'turn_1',
-    approvalId: 'approval_1',
-    decision: 'accept',
-  }, null);
-  await flushMicrotasks();
-  await flushMicrotasks();
-
-  assert.deepEqual(fetchCalls, []);
-  assert.equal(api.state.pendingTurn, true);
-  assert.equal(api.state.turnId, 'turn_1');
-  assert.equal(api.state.status, 'Approval resolved');
-  assert.equal(api.state.statusTone, 'warn');
-  assert.equal(api.state.error, '');
-  assert.equal(api.queuedMessagesForCurrentSession().length, 1);
 });
 
 test('turn interrupt timeout failures are removed from events and hydrated history', async () => {
@@ -5845,12 +5507,9 @@ test('slash commands wait for the active turn without stopping its stream', asyn
   assert.equal(api.state.pendingTurn, true);
   assert.equal(api.state.turnId, 'turn_stale');
   assert.equal(api.state.status, 'Turn running');
-  assert.equal(api.state.error, '');
-  assert.equal(api.state.prompt, '');
-  assert.deepEqual(
-    JSON.stringify(api.queuedMessagesForCurrentSession().map((item) => item.text)),
-    JSON.stringify(['/goal resume']),
-  );
+  assert.equal(api.state.error, 'Wait for the current turn to finish before running slash commands.');
+  assert.equal(api.state.prompt, '/goal resume');
+  assert.equal('queuedMessages' in api.state, false);
 });
 
 test('durable goal receipts use the canonical confirmation in the top-level session', async () => {
@@ -5905,8 +5564,8 @@ test('active-turn slash commands do not consume ready attachments', async () => 
 
   assert.equal(api.state.prompt, '/help');
   assert.equal(api.state.composerAttachments.length, 1);
-  assert.equal(api.queuedMessagesForCurrentSession().length, 0);
-  assert.equal(api.state.error, 'Attachments cannot be queued while a turn is running.');
+  assert.equal('queuedMessages' in api.state, false);
+  assert.equal(api.state.error, 'Wait for the current turn to finish before running slash commands.');
   assert.equal(api.state.pendingTurn, true);
   assert.equal(api.state.turnId, 'turn_active');
 });
@@ -8345,7 +8004,7 @@ test('mobile UI uses session list, compact composer, settings drawer, and histor
   assert.match(app, /settingsOpen/u);
   assert.match(app, /function renderComposerStatus\(\)/u);
   assert.match(app, /composer-status/u);
-  assert.match(app, /<div class="composer-wrap \$\{composerClassName\}\$\{centeredClassName\}">\s*<div style="display:contents">\$\{state\.composerExpanded \|\| centered \? '' : renderComposerStatus\(\)\}<\/div>\s*<div style="display:contents">\$\{renderQueuedMessages\(\)\}<\/div>\s*<form class="composer bg-shared ring-theme \$\{composerClassName\}\$\{centeredClassName\}"/u);
+  assert.match(app, /<div class="composer-wrap \$\{composerClassName\}\$\{centeredClassName\}">\s*<div style="display:contents">\$\{state\.composerExpanded \|\| centered \? '' : renderComposerStatus\(\)\}<\/div>\s*<form class="composer bg-shared ring-theme \$\{composerClassName\}\$\{centeredClassName\}"/u);
   assert.doesNotMatch(app, /----- \$\{escapeHtml\(composerStatusLabel\(\)\)\} -----/u);
   assert.doesNotMatch(app, /Turn started/u);
   assert.doesNotMatch(app, /Turn completed/u);
@@ -10787,8 +10446,8 @@ test('session cards surface lightweight activity states without reordering for a
   const html = api.renderSessionCards();
   assert.match(html, /data-activity-state="waiting_approval"[\s\S]*data-state="waiting_approval"[^>]*aria-label="Needs approval"/u);
   assert.match(html, /data-activity-state="running"[\s\S]*data-state="running"[^>]*aria-label="Running"/u);
-  assert.match(html, /data-session-favorite-id="session_approval"[^>]*aria-label="Favorite"[^>]*title="Favorite"/u);
-  assert.match(html, /data-session-archive-request-id="session_approval"[^>]*aria-label="Archive"[^>]*title="Archive"/u);
+  assert.match(html, /data-session-menu-id="session_approval"[^>]*aria-label="More actions"[^>]*aria-haspopup="menu"/u);
+  assert.match(html, /data-session-menu-id="session_approval"[^>]*aria-expanded="false"/u);
 
   api.state.sessionId = 'session_running';
   api.state.pendingTurn = false;
@@ -14164,8 +13823,8 @@ test('archived session cards use a clear restore icon instead of a font glyph', 
 
   const html = api.renderSessionCards();
 
-  assert.match(html, /data-session-unarchive-id="session_archived"[^>]*aria-label="Unarchive"/u);
-  assert.match(html, /class="session-action-icon session-action-icon-stroke"/u);
+  assert.match(html, /data-session-menu-id="session_archived"[^>]*aria-haspopup="menu"/u);
+  assert.match(api.renderUnarchiveActionIcon(), /class="session-action-icon session-action-icon-stroke"/u);
   assert.doesNotMatch(html, /&#8638;|↾/u);
 });
 
@@ -15220,7 +14879,7 @@ test('desktop composer is larger, shows Refresh and Send, and does not render th
   assert.doesNotMatch(styles, /@media \(min-width:\s*980px\)[\s\S]*\.desktop-chat-pane \.compact-send\s*\{[^}]*display:\s*none;/su);
   assert.match(uiKit, /context\.isDesktopLayout\(\) \? '' : `[\s\S]*id="composer-expand-button"/u);
   assert.match(uiKit, /id="composer-refresh-button"/u);
-  assert.match(uiKit, /class="composer-action-buttons"/u);
+  assert.match(uiKit, /class="composer-trailing-controls"/u);
   assert.match(app, /function handlePromptKeydown\(event\)/u);
   assert.match(app, /listenRendered\(promptInput, 'keydown', handlePromptKeydown\)/u);
   assert.doesNotMatch(app, /document\.querySelector\('#composer-form'\)\?\.requestSubmit\(\)/u);
@@ -16533,8 +16192,8 @@ test('favorites tab never renders manual ordering controls', async () => {
   assert.equal(JSON.stringify(api.sortedSessions().map((session) => session.id)), JSON.stringify(['session_new', 'session_old']));
   assert.doesNotMatch(html, /data-session-favorite-move-id/u);
   assert.doesNotMatch(html, /data-session-favorite-move=/u);
-  assert.match(html, /data-session-favorite-id="session_new"/u);
-  assert.match(html, /data-session-archive-request-id="session_new"/u);
+  assert.match(html, /data-session-menu-id="session_new"/u);
+  assert.match(html, /data-session-menu-id="session_new"/u);
 });
 
 test('session list shows loading state while sessions are still syncing', async () => {
@@ -16965,7 +16624,7 @@ test('auth expiration retains quota-rejected drafts across account changes witho
   api.state.pendingTurn = true;
   api.state.turnId = null;
   await api.onComposerSubmit({ preventDefault() {} });
-  assert.equal(api.queuedMessagesForCurrentSession().length, 0);
+  assert.equal('queuedMessages' in api.state, false);
   assert.equal([...api.state.submissionOutbox.values()][0].text, input.value);
   assert.equal(JSON.parse(submissionStorageEntries(storage)[0][1]).entry.text, input.value);
   assert.equal(api.state.prompt, '');
@@ -19136,424 +18795,6 @@ test('PWA history refresh clears stale running state from the latest terminal tu
   assert.equal(api.renderComposerStatus(), '<div class="composer-status" data-tone="success" role="status" aria-live="polite" aria-atomic="true"><span>Ready</span></div>');
 });
 
-test('PWA history refresh sends queued follow-up once the backgrounded turn is done', async () => {
-  const fetchCalls = [];
-  const { api } = await loadAppHarness({
-    fetch: async (path, options = {}) => {
-      fetchCalls.push({ path, options });
-      if (path === '/api/sessions/session_1') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            session: {
-              id: 'session_1',
-              cwd: '/repo',
-              settings: { metadata: {} },
-              thread: {
-                turns: [
-                  {
-                    id: 'turn_background_done',
-                    status: 'completed',
-                    items: [
-                      { type: 'message', role: 'user', text: 'Question from another client' },
-                      { type: 'message', role: 'assistant', text: 'Completed elsewhere' },
-                    ],
-                  },
-                ],
-              },
-            },
-          }),
-        };
-      }
-      if (path === '/api/sessions/session_1/turns') {
-        return {
-          ok: true,
-          status: 202,
-          json: async () => ({ turnId: 'turn_2' }),
-        };
-      }
-      if (path === '/api/turns/turn_2/events') {
-        return {
-          ok: true,
-          status: 200,
-          body: {
-            getReader: () => ({
-              read: async () => new Promise(() => {}),
-            }),
-          },
-        };
-      }
-      throw new Error(`unexpected fetch ${path}`);
-    },
-  });
-
-  api.state.token = 'token';
-  api.state.authSession = { id: 'auth_1' };
-  api.state.view = 'chat';
-  api.state.sessionId = 'session_1';
-  api.state.currentSession = { id: 'session_1', cwd: '/repo' };
-  api.state.pendingTurn = true;
-  api.state.turnId = 'turn_stale';
-  api.state.streamWasBackgrounded = true;
-  api.enqueueQueuedMessage('session_1', 'Queued after background completion');
-
-  await api.refreshCurrentSessionMetadata({ hydrateTimeline: true });
-  await flushMicrotasks();
-  await flushMicrotasks();
-
-  assert.ok(fetchCalls.some((call) => call.path === '/api/sessions/session_1/status'));
-  assert.ok(fetchCalls.some((call) => call.path === '/api/sessions/session_1/timeline?limit=50'));
-  assert.ok(fetchCalls.some((call) => call.path === '/api/turns/turn_2/events'));
-  const queuedTurnRequest = fetchCalls.find((call) => call.path === '/api/sessions/session_1/turns');
-  assert.equal(api.state.pendingTurn, true);
-  assert.equal(api.state.turnId, 'turn_2');
-  assert.equal(api.queuedMessagesForCurrentSession().length, 0);
-  assert.equal(JSON.parse(queuedTurnRequest.options.body).text, 'Queued after background completion');
-});
-
-test('idle status refresh sends a queued follow-up even when local state was already Ready', async () => {
-  const fetchCalls = [];
-  const { api } = await loadAppHarness({
-    fetch: async (path, options = {}) => {
-      fetchCalls.push({ path, options });
-      if (path === '/api/sessions/session_1/status') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            session: {
-              id: 'session_1',
-              cwd: '/repo',
-              activeTurnId: null,
-              settings: { metadata: {} },
-            },
-          }),
-        };
-      }
-      if (path === '/api/sessions/session_1/turns') {
-        return {
-          ok: true,
-          status: 202,
-          json: async () => ({ turnId: 'turn_after_ready' }),
-        };
-      }
-      if (path === '/api/turns/turn_after_ready/events') {
-        return {
-          ok: true,
-          status: 200,
-          body: {
-            getReader: () => ({
-              read: async () => new Promise(() => {}),
-            }),
-          },
-        };
-      }
-      throw new Error(`unexpected fetch ${path}`);
-    },
-  });
-
-  api.state.token = 'token';
-  api.state.authSession = { id: 'auth_1' };
-  api.state.view = 'chat';
-  api.state.sessionId = 'session_1';
-  api.state.currentSession = { id: 'session_1', cwd: '/repo', settings: { metadata: {} } };
-  api.state.pendingTurn = false;
-  api.state.turnId = null;
-  api.state.status = 'Ready';
-  api.state.statusTone = 'success';
-  api.enqueueQueuedMessage('session_1', 'Send after Ready confirmation');
-
-  await api.refreshCurrentSessionMetadata();
-  await flushMicrotasks();
-  await flushMicrotasks();
-
-  const queuedTurnRequests = fetchCalls.filter((call) => call.path === '/api/sessions/session_1/turns');
-  assert.equal(queuedTurnRequests.length, 1);
-  assert.equal(JSON.parse(queuedTurnRequests[0].options.body).text, 'Send after Ready confirmation');
-  assert.equal(api.queuedMessagesForCurrentSession().length, 0);
-  assert.equal(api.state.pendingTurn, true);
-  assert.equal(api.state.turnId, 'turn_after_ready');
-  assert.equal(api.state.status, 'Turn running');
-});
-
-test('session refresh sends a follow-up queued while the terminal metadata request is pending', async () => {
-  const fetchCalls = [];
-  let resolveSessionDetail = null;
-  const { api } = await loadAppHarness({
-    fetch: async (path, options = {}) => {
-      fetchCalls.push({ path, options });
-      if (path === '/api/sessions/session_1') {
-        return await new Promise((resolve) => {
-          resolveSessionDetail = resolve;
-        });
-      }
-      if (path === '/api/sessions/session_1/turns') {
-        return {
-          ok: true,
-          status: 202,
-          json: async () => ({ turnId: 'turn_queued_during_refresh' }),
-        };
-      }
-      if (path === '/api/turns/turn_queued_during_refresh/events') {
-        return {
-          ok: true,
-          status: 200,
-          body: {
-            getReader: () => ({
-              read: async () => new Promise(() => {}),
-            }),
-          },
-        };
-      }
-      throw new Error(`unexpected fetch ${path}`);
-    },
-  });
-
-  api.state.token = 'token';
-  api.state.authSession = { id: 'auth_1' };
-  api.state.view = 'chat';
-  api.state.sessionId = 'session_1';
-  api.state.currentSession = { id: 'session_1', cwd: '/repo' };
-  api.state.pendingTurn = true;
-  api.state.turnId = 'turn_finishing';
-  api.state.streamWasBackgrounded = true;
-
-  const refresh = api.refreshCurrentSessionMetadata({ hydrateTimeline: true, forceDetail: true });
-  assert.equal(typeof resolveSessionDetail, 'function');
-  api.enqueueQueuedMessage('session_1', 'Queued while metadata was loading');
-  resolveSessionDetail({
-    ok: true,
-    status: 200,
-    json: async () => ({
-      session: {
-        id: 'session_1',
-        cwd: '/repo',
-        settings: { metadata: {} },
-        thread: {
-          turns: [{
-            id: 'turn_finishing',
-            status: 'completed',
-            items: [
-              { type: 'message', role: 'user', text: 'Original question' },
-              { type: 'message', role: 'assistant', text: 'Finished answer' },
-            ],
-          }],
-        },
-      },
-    }),
-  });
-
-  await refresh;
-  await flushMicrotasks();
-  await flushMicrotasks();
-
-  const queuedTurnRequests = fetchCalls.filter((call) => call.path === '/api/sessions/session_1/turns');
-  assert.equal(queuedTurnRequests.length, 1);
-  assert.equal(JSON.parse(queuedTurnRequests[0].options.body).text, 'Queued while metadata was loading');
-  assert.equal(api.state.pendingTurn, true);
-  assert.equal(api.state.turnId, 'turn_queued_during_refresh');
-  assert.equal(api.queuedMessagesForCurrentSession().length, 0);
-});
-
-test('session refresh keeps a follow-up queued when pending metadata still reports an active turn', async () => {
-  const fetchCalls = [];
-  let resolveSessionDetail = null;
-  const { api } = await loadAppHarness({
-    fetch: async (path, options = {}) => {
-      fetchCalls.push({ path, options });
-      if (path === '/api/sessions/session_1') {
-        return await new Promise((resolve) => {
-          resolveSessionDetail = resolve;
-        });
-      }
-      throw new Error(`unexpected fetch ${path}`);
-    },
-  });
-
-  api.state.token = 'token';
-  api.state.authSession = { id: 'auth_1' };
-  api.state.view = 'chat';
-  api.state.sessionId = 'session_1';
-  api.state.currentSession = { id: 'session_1', cwd: '/repo' };
-  api.state.pendingTurn = true;
-  api.state.turnId = 'turn_still_running';
-
-  const refresh = api.refreshCurrentSessionMetadata({ hydrateTimeline: true, forceDetail: true });
-  assert.equal(typeof resolveSessionDetail, 'function');
-  api.enqueueQueuedMessage('session_1', 'Wait until the active turn finishes');
-  resolveSessionDetail({
-    ok: true,
-    status: 200,
-    json: async () => ({
-      session: {
-        id: 'session_1',
-        cwd: '/repo',
-        activeTurnId: 'turn_still_running',
-        settings: { metadata: {} },
-        thread: {
-          turns: [{
-            id: 'turn_still_running',
-            status: 'in_progress',
-            items: [{ type: 'message', role: 'user', text: 'Original question' }],
-          }],
-        },
-      },
-    }),
-  });
-
-  await refresh;
-  await flushMicrotasks();
-
-  assert.deepEqual(fetchCalls.map((call) => call.path), ['/api/sessions/session_1']);
-  assert.equal(api.state.pendingTurn, true);
-  assert.equal(api.state.turnId, 'turn_still_running');
-  assert.equal(api.queuedMessagesForCurrentSession().length, 1);
-  assert.equal(api.queuedMessagesForCurrentSession()[0]?.text, 'Wait until the active turn finishes');
-});
-
-test('terminal metadata for a previous session does not send its queued follow-up after switching sessions', async () => {
-  const fetchCalls = [];
-  let resolveSessionDetail = null;
-  const { api } = await loadAppHarness({
-    fetch: async (path, options = {}) => {
-      fetchCalls.push({ path, options });
-      if (path === '/api/sessions/session_1') {
-        return await new Promise((resolve) => {
-          resolveSessionDetail = resolve;
-        });
-      }
-      throw new Error(`unexpected fetch ${path}`);
-    },
-  });
-
-  const oldSession = { id: 'session_1', cwd: '/repo/old', settings: { metadata: {} } };
-  const nextSession = { id: 'session_2', cwd: '/repo/new', settings: { metadata: {} } };
-  api.state.token = 'token';
-  api.state.authSession = { id: 'auth_1' };
-  api.state.view = 'chat';
-  api.state.sessions = [oldSession, nextSession];
-  api.state.sessionId = oldSession.id;
-  api.state.currentSession = oldSession;
-  api.state.pendingTurn = true;
-  api.state.turnId = 'turn_old_finishing';
-
-  const refresh = api.refreshCurrentSessionMetadata({ hydrateTimeline: true, forceDetail: true });
-  assert.equal(typeof resolveSessionDetail, 'function');
-  api.enqueueQueuedMessage(oldSession.id, 'Keep this follow-up with the old session');
-  api.state.sessionId = nextSession.id;
-  api.state.currentSession = nextSession;
-  api.state.pendingTurn = false;
-  api.state.turnId = null;
-  resolveSessionDetail({
-    ok: true,
-    status: 200,
-    json: async () => ({
-      session: {
-        ...oldSession,
-        thread: {
-          turns: [{
-            id: 'turn_old_finishing',
-            status: 'completed',
-            items: [
-              { type: 'message', role: 'user', text: 'Old session question' },
-              { type: 'message', role: 'assistant', text: 'Old session answer' },
-            ],
-          }],
-        },
-      },
-    }),
-  });
-
-  await refresh;
-  await flushMicrotasks();
-
-  assert.deepEqual(fetchCalls.map((call) => call.path), ['/api/sessions/session_1']);
-  assert.equal(api.state.sessionId, 'session_2');
-  assert.equal(api.state.currentSession?.id, 'session_2');
-  assert.equal(api.state.queuedMessages.get('session_1')?.length, 1);
-  assert.equal(api.state.queuedMessages.get('session_1')?.[0]?.text, 'Keep this follow-up with the old session');
-  assert.equal(api.queuedMessagesForCurrentSession().length, 0);
-});
-
-test('session refresh retries a queued follow-up that was left in sending state after an interrupted turn', async () => {
-  const fetchCalls = [];
-  const { api } = await loadAppHarness({
-    fetch: async (path, options = {}) => {
-      fetchCalls.push({ path, options });
-      if (path === '/api/sessions/session_1') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            session: {
-              id: 'session_1',
-              cwd: '/repo',
-              settings: { metadata: {} },
-              thread: {
-                turns: [
-                  {
-                    id: 'turn_interrupted',
-                    status: 'interrupted',
-                    items: [
-                      { type: 'message', role: 'user', text: 'Original question' },
-                      { type: 'message', role: 'assistant', text: 'Stopped before follow-up was sent' },
-                    ],
-                  },
-                ],
-              },
-            },
-          }),
-        };
-      }
-      if (path === '/api/sessions/session_1/turns') {
-        return {
-          ok: true,
-          status: 202,
-          json: async () => ({ turnId: 'turn_2' }),
-        };
-      }
-      if (path === '/api/turns/turn_2/events') {
-        return {
-          ok: true,
-          status: 200,
-          body: {
-            getReader: () => ({
-              read: async () => new Promise(() => {}),
-            }),
-          },
-        };
-      }
-      throw new Error(`unexpected fetch ${path}`);
-    },
-  });
-
-  api.state.token = 'token';
-  api.state.authSession = { id: 'auth_1' };
-  api.state.view = 'chat';
-  api.state.sessionId = 'session_1';
-  api.state.currentSession = { id: 'session_1', cwd: '/repo' };
-  api.state.pendingTurn = true;
-  api.state.turnId = 'turn_stale';
-  api.state.streamWasBackgrounded = true;
-  api.state.queuedMessages = new Map([
-    ['session_1', [{ id: 'queued_1', text: 'Resume this follow-up', createdAt: '2026-06-09T02:00:00.000Z', sending: true }]],
-  ]);
-
-  await api.refreshCurrentSessionMetadata({ hydrateTimeline: true });
-  await flushMicrotasks();
-  await flushMicrotasks();
-
-  assert.ok(fetchCalls.some((call) => call.path === '/api/sessions/session_1/status'));
-  assert.ok(fetchCalls.some((call) => call.path === '/api/sessions/session_1/timeline?limit=50'));
-  assert.ok(fetchCalls.some((call) => call.path === '/api/turns/turn_2/events'));
-  const queuedTurnRequest = fetchCalls.find((call) => call.path === '/api/sessions/session_1/turns');
-  assert.equal(api.state.status, 'Turn running');
-  assert.equal(api.state.turnId, 'turn_2');
-  assert.equal(api.queuedMessagesForCurrentSession().length, 0);
-  assert.equal(JSON.parse(queuedTurnRequest.options.body).text, 'Resume this follow-up');
-});
-
 test('session refresh restores running status when backend reports an active turn', async () => {
   const fetchCalls = [];
   const { api } = await loadAppHarness({
@@ -19844,54 +19085,8 @@ function createRestoreAuthFetch({ models = [], defaults = null, sessions = [] } 
   };
 }
 
-test('a queued message stays in the composer when durable storage fails or the queue is full', async () => {
-  for (const failure of ['storage', 'capacity']) {
-    const { api, context } = await loadAppHarness();
-    api.state.token = 'token';
-    api.state.authSession = { id: 'auth' };
-    api.state.view = 'chat';
-    api.state.sessionId = 'session_queue';
-    api.state.currentSession = { id: 'session_queue', cwd: '/repo' };
-    api.state.pendingTurn = true;
-    api.state.turnId = 'turn_queue';
-    const previous = [];
-    if (failure === 'storage') {
-      const write = context.localStorage.setItem.bind(context.localStorage);
-      context.localStorage.setItem = (key, value) => {
-        if (key === 'codexWebQueuedMessages') throw new Error('Quota exceeded');
-        write(key, value);
-      };
-    } else {
-      for (let index = 0; index < 20; index++) {
-        api.enqueueQueuedMessage('session_queue', `/goal existing ${index}`);
-        previous.push(`/goal existing ${index}`);
-      }
-    }
-    const text = '/goal Important unsent requirements\n' + 'Preserve the complete original text.\n'.repeat(300);
-    api.state.prompt = text;
-    await api.onComposerSubmit({ preventDefault() {} });
-    assert.equal(api.state.prompt, text);
-    assert.match(api.state.error, /draft is preserved/u);
-    assert.deepEqual(Array.from(api.queuedMessagesForCurrentSession(), item => item.text), previous);
-  }
-});
-
-test('a queued long message exposes its complete literal text without submitting or deleting it', async () => {
-  const { api } = await loadAppHarness();
-  api.state.sessionId = 'session_queue';
-  api.state.currentSession = { id: 'session_queue', cwd: '/repo' };
-  const text = '/goal Requirements\n' + '<script>literal user content</script> & details\n'.repeat(400);
-  const message = api.enqueueQueuedMessage('session_queue', text);
-  api.state.expandedQueuedMessageId = message.id;
-  const html = api.renderChat().innerHTML;
-  assert.match(html, /aria-expanded="true"/u);
-  assert.match(html, /readonly aria-label="Queued message text"/u);
-  assert.ok(html.includes(text.trim().replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')), 'expanded queue must contain the complete escaped message');
-  assert.equal(api.queuedMessagesForCurrentSession()[0].text, text.trim());
-});
-
-test('long direct and queued messages preserve their full body through POST failure and outbox reload', async () => {
-  for (const queued of [false, true]) {
+test('long direct messages preserve their full body through POST failure and outbox reload', async () => {
+  for (const running of [false, true]) {
     const storage = new Map();
     const bodies = [];
     const { api } = await loadAppHarness({ storage, fetch: async (path, options) => {
@@ -19903,21 +19098,16 @@ test('long direct and queued messages preserve their full body through POST fail
     api.state.authSession = { id: 'auth' };
     api.state.sessionId = 'long_message';
     api.state.currentSession = { id: 'long_message', cwd: '/repo' };
-    const text = '/goal 完整保留要求\n' + 'A long instruction with all its details.\n'.repeat(500) + 'Final requirement must reach the server.';
-    if (queued) {
-      api.enqueueQueuedMessage('long_message', text);
-      await api.sendNextQueuedMessage('long_message');
-    } else {
-      api.state.prompt = text;
-      await api.onComposerSubmit({ preventDefault() {} });
-    }
+    api.state.pendingTurn = running;
+    const text = '完整保留要求\n' + 'A long instruction with all its details.\n'.repeat(500) + 'Final requirement must reach the server.';
+    api.state.prompt = text;
+    await api.onComposerSubmit({ preventDefault() {} });
     assert.equal(bodies.length, 1);
     assert.equal(bodies[0].text, text, 'POST must contain the complete instruction');
     const saved = [...api.state.submissionOutbox.values()][0];
     assert.equal(saved.text, text, 'retry state must retain the complete instruction');
     const reloaded = await loadAppHarness({ storage });
     assert.equal(reloaded.api.state.submissionOutbox.get(saved.id).text, text, 'reload must preserve the original submission body and identity');
-    if (queued) assert.equal(reloaded.api.state.queuedMessages.get('long_message')[0].text, text);
   }
 });
 
@@ -20145,6 +19335,13 @@ async function loadAppHarness(overrides = {}) {
     materializeSelectFromHtml(html, 'reasoning-select');
     materializeSelectFromHtml(html, 'new-session-model-select');
     materializeSelectFromHtml(html, 'new-session-reasoning-select');
+    materializeSelectFromHtml(html, 'composer-model-select');
+    materializeSelectFromHtml(html, 'composer-reasoning-select');
+    for (const id of ['composer-model-button', 'retry-session-settings']) {
+      elements.delete(`#${id}`);
+      const tag = String(html).match(new RegExp('<button\\b[^>]*id="' + id + '"[^>]*>'))?.[0];
+      if (tag) trackElement(`#${id}`, createElementFromHtml(`#${id}`, tag));
+    }
     elements.delete('#timeline');
     elements.delete('#prompt-input');
     elements.delete('#username');
@@ -20491,6 +19688,8 @@ globalThis.__codexWebTest = {
   applySessionSettings: typeof applySessionSettings === 'function' ? applySessionSettings : null,
   updateSessionSettings: typeof updateSessionSettings === 'function' ? updateSessionSettings : null,
   collectSettings,
+  renderUnarchiveActionIcon,
+  restorePromptDraftForSession,
   refreshCurrentSessionMetadata,
   loadSessionOpenData: typeof loadSessionOpenData === 'function' ? loadSessionOpenData : null,
   applySessionTurnSnapshot: typeof applySessionTurnSnapshot === 'function' ? applySessionTurnSnapshot : null,
@@ -20584,10 +19783,6 @@ globalThis.__codexWebTest = {
 	  streamTurnEvents,
 	  presentTurnEventForCurrentAudience: typeof presentTurnEventForCurrentAudience === 'function' ? presentTurnEventForCurrentAudience : null,
 	  applyTurnEvent: typeof applyTurnEvent === 'function' ? applyTurnEvent : null,
-	  enqueueQueuedMessage: typeof enqueueQueuedMessage === 'function' ? enqueueQueuedMessage : null,
-	  removeQueuedMessage: typeof removeQueuedMessage === 'function' ? removeQueuedMessage : null,
-	  queuedMessagesForCurrentSession: typeof queuedMessagesForCurrentSession === 'function' ? queuedMessagesForCurrentSession : null,
-	  sendNextQueuedMessage: typeof sendNextQueuedMessage === 'function' ? sendNextQueuedMessage : null,
 	  drainSubmissionOutbox: typeof drainSubmissionOutbox === 'function' ? drainSubmissionOutbox : null,
 	  retrySubmission: typeof retrySubmission === 'function' ? retrySubmission : null,
 	  cancelSubmission: typeof cancelSubmission === 'function' ? cancelSubmission : null,
@@ -21189,4 +20384,146 @@ test('confirmed approval decisions cannot deadlock a brand-new unsent approval',
   assert.doesNotMatch(api.renderTimelineItem(approvals[32]), /Check approval status/u);
   await api.resolveApproval(approvals[32].approvalId, 'accept');
   assert.equal(posts, 33);
+});
+
+test('existing composer model picker uses durable session settings and exposes offline retry', async () => {
+  const writes = [];
+  let offline = true;
+  const { api, context } = await loadAppHarness({ fetch: async (path, options) => {
+    assert.equal(path, '/api/sessions/picker/settings');
+    assert.equal(options.method, 'PATCH');
+    const settings = JSON.parse(options.body);
+    writes.push(settings);
+    if (offline) throw new TypeError('Offline');
+    return { ok: true, status: 200, json: async () => ({ session: { id: 'picker', cwd: '/repo', settings } }) };
+  } });
+  Object.assign(api.state, { token: 'token', authSession: { id: 'auth', principal: { mode: 'single', isAdmin: true } },
+    view: 'chat', sessionId: 'picker', currentSession: { id: 'picker', cwd: '/repo' }, model: 'first', reasoningEffort: 'low',
+    models: [{ id: 'first', supportedReasoningEfforts: ['low', 'high'] }, { id: 'second', supportedReasoningEfforts: ['medium', 'high'] }] });
+  api.render();
+  context.document.querySelector('#composer-model-button').click();
+  assert.equal(api.state.newSessionSettingsOpen, true);
+  let select = context.document.querySelector('#composer-model-select');
+  select.value = 'second';
+  select.__listeners.get('change')({ target: select });
+  await flushMicrotasks();
+  assert.equal(writes[0].model, 'second');
+  assert.match(context.document.querySelector('#app').innerHTML, /Settings were not saved\. Retry\./u);
+  offline = false;
+  context.document.querySelector('#retry-session-settings').click();
+  await flushMicrotasks();
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].model, 'second');
+  select = context.document.querySelector('#composer-reasoning-select');
+  select.value = 'high';
+  select.__listeners.get('change')({ target: select });
+  await flushMicrotasks();
+  assert.equal(writes[2].reasoningEffort, 'high');
+  api.state.newSessionSettingsOpen = false;
+  api.state.settingsOpen = true;
+  const drawer = api.renderChat().innerHTML;
+  assert.match(drawer, /id="model-select"[^>]*>[\s\S]*value="second" selected/u);
+  assert.match(drawer, /id="reasoning-select"[^>]*>[\s\S]*value="high" selected/u);
+  for (const control of ['share-session-button', 'refresh-session-button', 'rename-session-button', 'model-select', 'reasoning-select']) assert.ok(drawer.includes(`id="${control}"`));
+  for (const control of ['data-session-favorite-id', 'data-session-archive-request-id', 'data-mode="plan"', 'data-permission-preset="full-access"']) assert.ok(drawer.includes(control));
+});
+
+test('legacy queued messages are ignored and completion and refresh never submit the preserved draft', async () => {
+  const requests = [];
+  const session = { id: 'no_queue', cwd: '/repo', activeTurnId: null, latestTurn: { id: 'turn', status: 'completed' }, thread: { turns: [] }, timeline: [] };
+  const { api, storage } = await loadAppHarness({ storage: { codexWebQueuedMessages: JSON.stringify({ sessions: [{ sessionId: session.id, messages: [{ id: 'old_queue', text: 'Never auto-send' }] }] }) }, fetch: async (path, options) => {
+    requests.push({ path, method: options.method });
+    return { ok: true, status: 200, json: async () => ({ session, items: [], hasMore: false }) };
+  } });
+  Object.assign(api.state, { token: 'token', authSession: { id: 'auth', principal: { mode: 'single', isAdmin: true } }, view: 'chat', sessionId: session.id,
+    currentSession: { ...session, activeTurnId: 'turn' }, pendingTurn: true, turnId: 'turn', prompt: '/goal preserve this draft',
+    composerAttachments: [{ id: 'local', status: 'ready', uploaded: { id: 'att', localPath: '/repo/note.txt' } }] });
+  await api.onComposerSubmit({ preventDefault() {} });
+  assert.equal(requests.length, 0);
+  api.applyTurnEvent({ type: 'turn.completed', turnId: 'turn', status: 'completed' }, null);
+  await flushMicrotasks();
+  await api.refreshCurrentSessionMetadata({ hydrateTimeline: true });
+  assert.ok(requests.every(request => !request.method || request.method === 'GET'));
+  assert.equal(api.state.prompt, '/goal preserve this draft');
+  assert.equal(api.state.composerAttachments[0].uploaded.id, 'att');
+  assert.equal(api.state.submissionOutbox.size, 0);
+  assert.equal('queuedMessages' in api.state, false);
+  assert.doesNotMatch(api.renderChat().innerHTML, /queued-messages/u);
+  assert.ok(storage.has('codexWebQueuedMessages'), 'stale storage is ignored without clearing unrelated user state');
+});
+
+test('a known steer rejection preserves replacement drafts and retains durable retry if draft storage fails', async () => {
+  for (const replacement of [false, true]) {
+    let reject;
+    const { api, context } = await loadAppHarness({ fetch: () => new Promise(resolve => { reject = resolve; }) });
+    Object.assign(api.state, { token: 'token', authSession: { id: 'auth', principal: { mode: 'single', isAdmin: true } }, view: 'chat', sessionId: 'a',
+      currentSession: { id: 'a', cwd: '/repo' }, pendingTurn: true, turnId: 'turn', prompt: 'Original instruction' });
+    const sending = api.onComposerSubmit({ preventDefault() {} });
+    await flushMicrotasks();
+    if (replacement) api.state.prompt = 'Replacement stays here';
+    else {
+      const write = context.localStorage.setItem.bind(context.localStorage);
+      context.localStorage.setItem = (key, value) => { if (key.startsWith('codexWebPromptDrafts:')) throw new Error('Quota'); write(key, value); };
+    }
+    reject({ ok: false, status: 409, json: async () => ({ error: 'active_turn_not_steerable' }) });
+    await sending;
+    assert.equal(api.state.prompt, replacement ? 'Replacement stays here' : '');
+    const [entry] = [...api.state.submissionOutbox.values()];
+    assert.equal(entry.text, 'Original instruction');
+    assert.equal(entry.manualRetryRequired, true);
+    assert.equal(api.state.pendingTurn, true);
+    assert.match(api.state.error, /Your draft is preserved/u);
+  }
+});
+
+test('card popovers clamp to the viewport, support keyboard focus and release every listener on dismissal', async () => {
+  const subscriptions = new Set();
+  const target = () => ({ addEventListener(type, callback, options) {
+    const subscription = { type, callback, signal: options.signal };
+    subscriptions.add(subscription);
+    options.signal.addEventListener('abort', () => subscriptions.delete(subscription), { once: true });
+  } });
+  let menu;
+  const document = { ...target(), documentElement: { clientWidth: 320 }, activeElement: null,
+    body: { appendChild(node) { menu = node; } }, createElement() {
+      const items = [0, 1].map(() => ({ focus() { document.activeElement = this; } }));
+      return { style: {}, offsetWidth: 200, offsetHeight: 104, setAttribute() {},
+        querySelectorAll: () => items, contains: node => items.includes(node), remove() { menu = null; } };
+    } };
+  const window = { ...target(), innerHeight: 568 };
+  const sandbox = { document, window, AbortController };
+  vm.runInNewContext(await readFile(uiKitUrl, 'utf8'), sandbox);
+  const controller = sandbox.CodexWebUi.createPopoverController();
+  const attrs = new Map();
+  const trigger = { isConnected: true, getBoundingClientRect: () => ({ left: 290, bottom: 560 }),
+    getAttribute: () => 'More actions', setAttribute: (name, value) => attrs.set(name, value),
+    focus() { document.activeElement = this; }, contains: node => node === trigger };
+  const dispatch = (type, values) => {
+    const event = { preventDefault() {}, stopImmediatePropagation() {}, ...values };
+    for (const listener of [...subscriptions]) if (listener.type === type && !listener.signal.aborted) listener.callback(event);
+  };
+  controller.open(trigger, '<button>Favorite</button><button>Archive</button>');
+  assert.equal(menu.style.left, '112px');
+  assert.equal(menu.style.top, '456px');
+  const items = menu.querySelectorAll();
+  assert.equal(document.activeElement, items[0]);
+  assert.equal(attrs.get('aria-expanded'), 'true');
+  dispatch('keydown', { key: 'ArrowDown' });
+  assert.equal(document.activeElement, items[1]);
+  dispatch('keydown', { key: 'Home' });
+  assert.equal(document.activeElement, items[0]);
+  dispatch('keydown', { key: 'Escape' });
+  assert.equal(document.activeElement, trigger);
+  assert.equal(attrs.get('aria-expanded'), 'false');
+  assert.equal(menu, null);
+  assert.equal(subscriptions.size, 0);
+  for (const type of ['click', 'scroll', 'focusin', 'resize']) {
+    controller.open(trigger, 'menu');
+    dispatch(type, { target: {} });
+    assert.equal(menu, null);
+    assert.equal(subscriptions.size, 0);
+  }
+  controller.open(trigger, 'menu');
+  controller.close();
+  assert.equal(subscriptions.size, 0, 'route/render teardown aborts the whole listener scope');
 });

@@ -122,9 +122,11 @@ test('archive another idle session while current session runs, and restore it wi
   await page.locator('button[data-session-id="stable_00"]').click();
   await expect.poll(() => page.evaluate(() => globalThis.__stableOrder.state.pendingTurn)).toBe(true);
   if (info.project.name !== 'desktop') await page.locator('.chat-back-button').click();
-  await expect(page.locator('[data-session-archive-request-id="stable_00"]')).toBeDisabled();
+  await page.locator('[data-session-menu-id="stable_00"]').click();
+  await expect(page.getByRole('menu').locator('[data-session-archive-request-id="stable_00"]')).toBeDisabled();
+  await page.keyboard.press('Escape');
   if (info.project.name === 'desktop') {
-    await page.locator('button[data-session-id="stable_02"]').hover();
+    await page.locator('[data-session-menu-id="stable_02"]').click();
     await page.locator('[data-session-archive-request-id="stable_02"]').click();
   } else {
     await page.locator('button[data-session-id="stable_02"]').click();
@@ -144,6 +146,7 @@ test('archive another idle session while current session runs, and restore it wi
   await expect(page.locator('button[data-session-id="stable_02"]')).toHaveCount(0);
   await page.locator('[data-sort-mode="archived"]').click();
   if (info.project.name === 'desktop') await page.locator('button[data-session-id="stable_02"]').hover();
+  await page.locator('[data-session-menu-id="stable_02"]').click();
   await page.locator('[data-session-unarchive-id="stable_02"]').click();
   await page.locator('[data-sort-mode="time"]').click();
   await page.evaluate(() => globalThis.__stableOrder.refreshSessionsList({ scope: 'all' }));

@@ -107,12 +107,12 @@ test('session dots distinguish running, unread, approval and failure without gro
   await expect(dot(ids[1])).toHaveAttribute('data-state', 'unread');
   await expect(dot(ids[2])).toHaveAttribute('data-state', 'waiting_approval');
   await expect(dot(ids[3])).toHaveAttribute('data-state', 'failed');
-  await expect(dot(ids[1])).toHaveAttribute('aria-label', '已完成 · 未读');
+  await expect(dot(ids[1])).toHaveAttribute('aria-label', '新结果');
   for (const width of info.project.name === 'desktop' ? [1440, 980] : [390, 320]) {
     await page.setViewportSize({ width, height: info.project.name === 'desktop' ? 900 : 844 });
-    await expect(dot(ids[0])).toHaveCSS('width', '8px');
-    await expect(dot(ids[0])).toHaveCSS('height', '8px');
-    await expect(dot(ids[0])).toHaveText('');
+    await expect(dot(ids[0]).locator('.session-status-dot')).toHaveCSS('width', '6px');
+    await expect(dot(ids[0]).locator('.session-status-dot')).toHaveCSS('height', '6px');
+    await expect(dot(ids[0])).toHaveText('运行中');
     await page.screenshot({ path: info.outputPath(`session-dots-${width}.png`), animations: 'disabled' });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   }
@@ -126,7 +126,7 @@ test('session dots distinguish running, unread, approval and failure without gro
   await expect(page.locator(`button[data-session-id="${ids[1]}"]`)).toBeVisible();
   await expect(dot(ids[1])).toHaveCount(0);
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await expect(dot(ids[0])).toHaveCSS('animation-name', 'none');
+  await expect(dot(ids[0]).locator('.session-status-dot')).toHaveCSS('animation-name', 'none');
   expect(errors).toEqual([]);
 });
 

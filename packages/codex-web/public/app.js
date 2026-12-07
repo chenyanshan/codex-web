@@ -28,7 +28,6 @@ const WORKSPACE_STATE_KEY = 'codexWebWorkspaceState';
 const TIMELINE_CACHE_VERSION = 3;
 const FULL_MESSAGE_READ_FAILED = 'Could not load the full message.';
 const FULL_MESSAGE_OFFLINE = 'Full message unavailable offline.';
-const QUEUED_MESSAGES_KEY = 'codexWebQueuedMessages';
 const SUBMISSION_OUTBOX_KEY = 'codexWebSubmissionOutbox';
 const SUBMISSION_OUTBOX_ENTRY_PREFIX = `${SUBMISSION_OUTBOX_KEY}:`;
 const SUBMISSION_OUTBOX_VERSION = 1;
@@ -242,10 +241,7 @@ const state = {
   prompt: '',
   promptDrafts: new Map(),
   composerAttachments: [],
-  queuedMessages: loadQueuedMessages(),
-  expandedQueuedMessageId: '',
   submissionOutbox: loadSubmissionOutbox(),
-  queuedMessageSending: false,
   composerCanExpand: false,
   composerExpanded: false,
   timelineShouldFollowLatest: true,
@@ -361,19 +357,20 @@ const SESSION_PAGINATION = SESSION_PAGINATION_API.createController({
   isManaged: isMultiUserMode,
 });
 
+const CARD_POPOVER = UI.createPopoverController();
+
 const COMPOSER_UI = UI.createComposerRenderer({
   formatAttachmentSize,
   translate: t,
-  pendingQueuedMessagesForCurrentSession,
-  queuedMessagesForCurrentSession,
-  currentQueuedSessionId,
-  removeQueuedMessage,
-  renderChatWithTimelineRestored,
-  copyTextToClipboard,
   getState: () => state,
   document,
   escapeHtml,
   canConfigureNewSessionDraft,
+  configuredSessionModelStatus,
+  stopTurnBusyAttributes,
+  renderSettingsFeedback: () => SESSION_SETTINGS.renderFeedback(),
+  changeModel: changeComposerModel,
+  changeReasoning: changeComposerReasoning,
   composerStateClassName,
   hasUploadingComposerAttachments,
   isDesktopLayout,
@@ -562,6 +559,7 @@ const SESSION_READING = globalThis.CodexWebSessionReading.createController({
   storage: browserStorage,
 });
 function cancelSessionOpen() {
+  CARD_POPOVER.close();
   sessionNavigationGeneration++;
   backgroundSessionAttentionRequest?.controller.abort();
   backgroundSessionAttentionRequest = null;
@@ -600,8 +598,9 @@ const SUBMISSION_DELIVERY = globalThis.CodexWebSubmissionDelivery.createControll
   failed: (entry, error) => {
     state.submissionSending = false;
     if (isSteerSubmissionEntry(entry) && isActiveTurnNotSteerableError(error) && error?.payload?.outcomeUnknown !== true) {
+      if (restoreRejectedSteerDraft(entry)) return;
       error = { ...error, payload: { ...error?.payload, retryable: true, manualRetryRequired: true, outcomeUnknown: false,
-        message: 'Could not add to the current turn. Your message is saved; you can retry.' } };
+        message: 'The current turn cannot be steered right now. Your draft is preserved.' } };
     }
     failSubmissionDelivery(entry, error, { wasActiveDraft: isActiveNewSessionSubmission(entry) });
   },
@@ -1102,6 +1101,7 @@ function sameTimelineItems(previous, next) {
 }
 
 function render() {
+  CARD_POPOVER.close();
   composerStatusNode = composerErrorNode = null;
   composerStatusHtml = composerErrorHtml = '';
   renderedDesktopLayout = isDesktopLayout();
@@ -1237,7 +1237,7 @@ function rememberFocusReturn(element = document.activeElement) {
     focusReturnTarget = { id };
     return;
   }
-  for (const attribute of ['data-session-archive-request-id', 'data-session-id', 'data-session-file-path']) {
+  for (const attribute of ['data-session-menu-id', 'data-session-archive-request-id', 'data-session-id', 'data-session-file-path']) {
     const value = element.getAttribute?.(attribute);
     if (value) {
       focusReturnTarget = { attribute, value };
@@ -1585,116 +1585,6 @@ function migrateDraftPromptToSession(sessionId) {
     setBoundedEntry(state.promptDrafts, sessionId, state.promptDrafts.get(draftKey) || '', 50);
   }
   state.promptDrafts.delete(draftKey);
-}
-
-function currentQueuedSessionId() {
-  return state.sessionId || '';
-}
-
-function queuedMessagesForSession(sessionId) {
-  if (!sessionId) {
-    return [];
-  }
-  const messages = state.queuedMessages.get(sessionId);
-  return Array.isArray(messages) ? messages : [];
-}
-
-function queuedMessagesForCurrentSession() {
-  return queuedMessagesForSession(currentQueuedSessionId());
-}
-
-function pendingQueuedMessagesForSession(sessionId) {
-  return queuedMessagesForSession(sessionId).filter((message) => message?.sending !== true);
-}
-
-function pendingQueuedMessagesForCurrentSession() {
-  return pendingQueuedMessagesForSession(currentQueuedSessionId());
-}
-
-function enqueueQueuedMessage(sessionId, text) {
-  const normalizedText = String(text || '').trim();
-  if (!sessionId || !normalizedText) {
-    return null;
-  }
-  const previous = queuedMessagesForSession(sessionId);
-  if (previous.length >= 20 || !state.queuedMessages.has(sessionId) && state.queuedMessages.size >= 50) return null;
-  const message = {
-    id: `queued_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-    text: normalizedText,
-    createdAt: new Date().toISOString(),
-  };
-  state.queuedMessages.set(sessionId, [...previous, message]);
-  if (!persistQueuedMessages()) {
-    if (previous.length) state.queuedMessages.set(sessionId, previous);
-    else state.queuedMessages.delete(sessionId);
-    return null;
-  }
-  return message;
-}
-
-function setQueuedMessageSending(sessionId, messageId, sending, { renderAfter = false } = {}) {
-  if (!sessionId || !messageId) {
-    return false;
-  }
-  const messages = queuedMessagesForSession(sessionId);
-  let changed = false;
-  const nextMessages = messages.map((message) => {
-    if (message.id !== messageId) {
-      return message;
-    }
-    changed = true;
-    return {
-      ...message,
-      sending: Boolean(sending),
-    };
-  });
-  if (!changed) {
-    return false;
-  }
-  state.queuedMessages.set(sessionId, nextMessages);
-  persistQueuedMessages();
-  if (renderAfter) {
-    render();
-  }
-  return true;
-}
-
-function restoreStaleQueuedMessagesForSession(sessionId) {
-  if (!sessionId || state.pendingTurn || state.queuedMessageSending) {
-    return false;
-  }
-  const messages = queuedMessagesForSession(sessionId);
-  let changed = false;
-  const nextMessages = messages.map((message) => {
-    if (message?.sending !== true) {
-      return message;
-    }
-    changed = true;
-    return {
-      ...message,
-      sending: false,
-    };
-  });
-  if (!changed) {
-    return false;
-  }
-  state.queuedMessages.set(sessionId, nextMessages);
-  persistQueuedMessages();
-  return true;
-}
-
-function removeQueuedMessage(sessionId, messageId) {
-  if (!sessionId || !messageId) {
-    return;
-  }
-  const nextMessages = queuedMessagesForSession(sessionId).filter((message) => message.id !== messageId);
-  if (nextMessages.length) {
-    state.queuedMessages.set(sessionId, nextMessages);
-  } else {
-    state.queuedMessages.delete(sessionId);
-  }
-  persistQueuedMessages();
-  render();
 }
 
 function renderSetup() {
@@ -2305,7 +2195,6 @@ function renderChatHeaderActions({ readOnly }) {
   }
   return `
           <div class="chat-header-actions">
-            ${!readOnly && state.pendingTurn && state.turnId ? `<button class="ghost icon-button chat-stop-button" id="visible-stop-button" type="button" aria-label="${escapeAttribute(t('Stop'))}" title="${escapeAttribute(t('Stop'))}"${stopTurnBusyAttributes()}>${UI.icon('stop', { className: 'button-icon' })}</button>` : ''}
             ${canOpenSettings ? `<button class="ghost icon-button settings-toggle-button" type="button" id="settings-toggle" aria-label="Session menu" title="Session menu" aria-expanded="${String(state.settingsOpen)}">${renderMoreButtonIcon()}</button>` : ''}
           </div>
   `;
@@ -2382,12 +2271,10 @@ function renderWorkDetailsDialog() {
 }
 
 function renderComposer(composerClassName, { desktop = false, centered = false } = {}) {
-  const desktopComposer = desktop || hasDesktopPointer();
   const centeredClassName = centered ? ' is-centered' : '';
   return `
       <div class="composer-wrap ${composerClassName}${centeredClassName}">
         <div style="display:contents">${state.composerExpanded || centered ? '' : renderComposerStatus()}</div>
-        <div style="display:contents">${renderQueuedMessages()}</div>
         <form class="composer bg-shared ring-theme ${composerClassName}${centeredClassName}" id="composer-form">
           <div id="session-settings-slot" style="display:contents">${state.settingsOpen && !state.composerExpanded ? renderSettingsDrawer() : ''}</div>
           <div style="display:contents">${COMPOSER_UI.renderSettingsPopover()}</div>
@@ -2395,44 +2282,11 @@ function renderComposer(composerClassName, { desktop = false, centered = false }
           <div style="display:contents">${renderAttachmentTray()}</div>
           <input class="visually-hidden" id="attachment-input" type="file" multiple aria-label="Upload files">
           <div class="compact-composer-row">
-            ${desktopComposer ? '' : COMPOSER_UI.renderLeadingControls()}
-            ${COMPOSER_UI.renderMessageEditor({ desktop: desktopComposer })}
-            ${desktopComposer ? '' : COMPOSER_UI.renderTrailingControls({ includeNewSessionSettings: true })}
+            ${COMPOSER_UI.renderMessageEditor()}
           </div>
         </form>
       </div>
   `;
-}
-
-function renderQueuedMessages() {
-  return COMPOSER_UI.renderQueuedMessages();
-}
-
-async function sendNextQueuedMessage(sessionId = state.sessionId) {
-  if (!sessionId
-    || sessionId !== state.sessionId
-    || state.currentSession?.id !== sessionId
-    || state.queuedMessageSending
-    || state.pendingTurn
-    || isReadOnlySession(state.currentSession)) {
-    return false;
-  }
-  const [message] = pendingQueuedMessagesForSession(sessionId);
-  if (!message) {
-    return false;
-  }
-  state.queuedMessageSending = true;
-  setQueuedMessageSending(sessionId, message.id, true, { renderAfter: true });
-  try {
-    await sendComposerMessage(message.text, {
-      queuedMessageId: message.id,
-      sessionId,
-      includeComposerAttachments: false,
-    });
-    return true;
-  } finally {
-    state.queuedMessageSending = false;
-  }
 }
 
 function renderReadOnlyComposerNotice(session) {
@@ -2628,10 +2482,8 @@ function renderSessionCards() {
       ? session.deliveryFailureVisible === true
       : submissionFailureIsVisible(pendingDelivery);
     const attentionState = deliveryState === 'outcome_unknown' || (deliveryState === 'failed' && deliveryFailureVisible)
-      ? deliveryState : activityState || (SESSION_ATTENTION.unread(session) ? 'unread' : '');
+      ? deliveryState : activityState || (SESSION_ATTENTION.unread(session) ? 'unread' : deliveryState === 'pending' || deliveryState === 'sending' ? 'pending' : '');
     const favorite = isFavoriteSession(session);
-    const favoriteLabel = t(favorite ? 'Unfavorite' : 'Favorite');
-    const archiveLabel = t(session.archived === true ? 'Unarchive' : 'Archive');
     const latestPreview = sessionLatestPreview(session);
     return `
       <article class="session-card${state.sessionId === session.id || state.activeSubmissionId === session.submissionId ? ' is-active' : ''}"${activityState ? ` data-activity-state="${escapeAttribute(activityState)}"` : ''}${deliveryState ? ` data-delivery-state="${escapeAttribute(deliveryState)}"` : ''}>
@@ -2639,14 +2491,17 @@ function renderSessionCards() {
           <span class="session-card-main">
             <span class="session-card-title-row">
               <span class="session-title" data-i18n-skip>${escapeHtml(sessionDisplayTitle(session))}</span>
-              ${renderSessionAttentionDot(attentionState, attentionState === deliveryState ? submissionDeliveryLabel(deliveryState) : '')}
             </span>
             ${latestPreview ? `<span class="session-preview" data-i18n-skip>${escapeHtml(latestPreview)}</span>` : ''}
           </span>
+          <span class="session-card-foot">
+            ${renderSessionAttentionDot(attentionState, attentionState === deliveryState ? submissionDeliveryLabel(deliveryState) : '')}
           <span class="session-card-meta">
+            ${favorite ? '<span class="session-favorite-mark" aria-hidden="true">★</span>' : ''}
             <span class="session-project" data-i18n-skip>${escapeHtml(projectNameForSession(session))}</span>
             <span aria-hidden="true">&middot;</span>
             <span>${escapeHtml(formatShortDateTime(lastInputAtForSession(session)))}</span>
+          </span>
           </span>
         </button>
         ${session.localSubmission === true ? `
@@ -2655,12 +2510,7 @@ function renderSessionCards() {
             ${!['sending', 'outcome_unknown'].includes(session.deliveryState) ? `<button class="ghost compact-button" type="button" data-submission-cancel-id="${escapeAttribute(session.submissionId)}" aria-label="${escapeAttribute(t('Cancel send'))}" title="${escapeAttribute(t('Cancel send'))}"><span aria-hidden="true">&times;</span></button>` : ''}
           </div>
         ` : `
-          <div class="session-card-actions">
-            <button class="ghost compact-button session-favorite" type="button" data-session-favorite-id="${escapeAttribute(session.id)}" aria-label="${escapeAttribute(favoriteLabel)}" title="${escapeAttribute(favoriteLabel)}" aria-pressed="${String(favorite)}"><span class="session-action-symbol" aria-hidden="true">${favorite ? '&#9733;' : '&#9734;'}</span></button>
-            ${session.archived === true
-              ? `<button class="ghost compact-button session-archive" type="button" data-session-unarchive-id="${escapeAttribute(session.id)}" aria-label="${escapeAttribute(archiveLabel)}" title="${escapeAttribute(archiveLabel)}">${renderUnarchiveActionIcon()}</button>`
-              : `<button class="ghost compact-button session-archive" type="button" data-session-archive-request-id="${escapeAttribute(session.id)}"${isSessionArchiveBlocked(session.id) ? ' disabled' : ''} aria-label="${escapeAttribute(archiveLabel)}" title="${escapeAttribute(archiveLabel)}">${renderArchiveActionIcon()}</button>`}
-          </div>
+          <button class="ghost session-card-menu-button" type="button" data-session-menu-id="${escapeAttribute(session.id)}" aria-label="${escapeAttribute(t('More actions'))}" aria-haspopup="menu" aria-expanded="false">${UI.icon('more', { className: 'button-icon' })}</button>
         `}
       </article>
     `;
@@ -2756,7 +2606,7 @@ function sessionActivityState(session) {
 function renderSessionAttentionDot(status, deliveryLabel = '') {
   if (!status) return '';
   const label = t(deliveryLabel || { running: 'Running', waiting_approval: 'Needs approval', failed: 'Failed', stale: 'No recent activity', unread: 'Completed · Unread', outcome_unknown: 'Confirm send result' }[status] || 'Waiting to send');
-  return `<span class="session-attention-state" data-state="${escapeAttribute(status)}" role="img" aria-label="${escapeAttribute(label)}" title="${escapeAttribute(label)}"></span>`;
+  return `<span class="session-attention-state" data-state="${escapeAttribute(status)}" role="img" aria-label="${escapeAttribute(label)}" title="${escapeAttribute(label)}"><span class="session-status-dot" aria-hidden="true"></span><span>${escapeHtml(label)}</span></span>`;
 }
 
 function markVisibleSessionResultRead() {
@@ -3007,6 +2857,7 @@ function renderSessionManagementControl() {
       <div class="settings-action-row">
         <strong>Session</strong>
         <button class="ghost compact-button" type="button" id="refresh-session-button">Refresh</button>
+        <button class="ghost compact-button session-favorite" type="button" data-session-favorite-id="${escapeAttribute(state.sessionId)}" aria-pressed="${String(isFavoriteSession(state.currentSession))}">${isFavoriteSession(state.currentSession) ? 'Unfavorite' : 'Favorite'}</button>
         ${canRenameSession() ? '<button class="ghost compact-button" type="button" id="rename-session-button">Rename</button>' : ''}
         <button class="ghost compact-button" type="button" data-session-archive-request-id="${escapeAttribute(state.sessionId)}"${state.pendingTurn ? ' disabled' : ''}>Archive</button>
       </div>
@@ -4120,7 +3971,6 @@ function bindGlobalEvents() {
     listenRendered(composerForm, 'submit', onComposerSubmit);
   }
 
-  COMPOSER_UI.bindQueuedMessages();
 
   for (const button of document.querySelectorAll('[data-submission-retry-id]')) {
     if (button.closest('#timeline')) {
@@ -4197,6 +4047,7 @@ function bindGlobalEvents() {
   const composerRefreshButton = document.querySelector('#composer-refresh-button');
   if (composerRefreshButton) {
     listenRendered(composerRefreshButton, 'click', () => {
+      COMPOSER_UI.animateRefresh();
       void handleComposerRefresh();
     });
   }
@@ -4430,6 +4281,7 @@ function bindGlobalEvents() {
     });
     listenRendered(promptInput, 'input', (event) => {
       state.prompt = event.target.value;
+      document.querySelector('#send-button')?.classList.toggle('is-empty', !state.pendingTurn && !state.prompt.trim());
       schedulePromptDraftSave();
       syncPromptInputLayout(event.target);
     });
@@ -4454,26 +4306,9 @@ function bindGlobalEvents() {
   }
 
   const modelSelect = document.querySelector('#model-select');
-  if (modelSelect) {
-    listenRendered(modelSelect, 'change', (event) => {
-      if (!state.sessionId) state.draftSettingsEdited = { ...state.draftSettingsEdited, model: true, reasoningEffort: true };
-      state.model = event.target.value;
-      state.reasoningEffort = state.model
-        ? reasoningEffortForModel(state.model, state.reasoningEffort)
-        : '';
-      withTimelineScrollPreserved(() => render());
-      void updateSessionSettings();
-    });
-  }
-
+  if (modelSelect) listenRendered(modelSelect, 'change', event => changeComposerModel(event.target.value));
   const reasoningSelect = document.querySelector('#reasoning-select');
-  if (reasoningSelect) {
-    listenRendered(reasoningSelect, 'change', (event) => {
-      if (!state.sessionId) state.draftSettingsEdited = { ...state.draftSettingsEdited, reasoningEffort: true };
-      state.reasoningEffort = event.target.value;
-      void updateSessionSettings();
-    });
-  }
+  if (reasoningSelect) listenRendered(reasoningSelect, 'change', event => changeComposerReasoning(event.target.value));
 
   for (const button of document.querySelectorAll('[data-mode]')) {
     listenRendered(button, 'click', () => {
@@ -4500,6 +4335,29 @@ function bindGlobalEvents() {
   );
 }
 
+function changeComposerModel(value) {
+  if (!state.sessionId) state.draftSettingsEdited = { ...state.draftSettingsEdited, model: true, reasoningEffort: true };
+  state.model = value;
+  state.reasoningEffort = value ? reasoningEffortForModel(value, state.reasoningEffort) : '';
+  withTimelineScrollPreserved(() => render());
+  void updateSessionSettings();
+}
+
+function changeComposerReasoning(value) {
+  if (!state.sessionId) state.draftSettingsEdited = { ...state.draftSettingsEdited, reasoningEffort: true };
+  state.reasoningEffort = value;
+  withTimelineScrollPreserved(() => render());
+  void updateSessionSettings();
+}
+
+function openSessionCardMenu(button, id) {
+  const session = sessionListCandidates().find(item => item.id === id);
+  if (!session || session.localSubmission) return;
+  const favorite = isFavoriteSession(session);
+  const archiveAction = session.archived ? 'data-session-unarchive-id' : 'data-session-archive-request-id';
+  CARD_POPOVER.open(button, `<button class="ghost session-favorite" role="menuitem" type="button" data-session-favorite-id="${escapeAttribute(id)}" aria-pressed="${favorite}"><span aria-hidden="true">${favorite ? '★' : '☆'}</span>${escapeHtml(t(favorite ? 'Unfavorite' : 'Favorite'))}</button><button class="ghost session-archive" role="menuitem" type="button" ${archiveAction}="${escapeAttribute(id)}"${isSessionArchiveBlocked(id) ? ' disabled' : ''}>${session.archived ? renderUnarchiveActionIcon() : renderArchiveActionIcon()}${escapeHtml(t(session.archived ? 'Unarchive' : 'Archive'))}</button>`);
+}
+
 function bindSessionCardEvents(root = document) {
   listenRendered(root, 'click', (event) => {
     const button = event.target?.closest?.([
@@ -4507,6 +4365,7 @@ function bindSessionCardEvents(root = document) {
       '#retry-auth-button',
       '[data-session-list-action]',
       'button[data-session-id]',
+      '[data-session-menu-id]',
       '[data-session-favorite-id]',
       '[data-session-archive-request-id]',
       '[data-session-unarchive-id]',
@@ -4527,6 +4386,9 @@ function bindSessionCardEvents(root = document) {
       void navigation.catch(() => {}).finally(restoreFocus);
       return;
     }
+    const menuId = button.getAttribute('data-session-menu-id');
+    if (menuId) { openSessionCardMenu(button, menuId); return; }
+    CARD_POPOVER.close(true);
     const sessionId = button.getAttribute('data-session-id');
     if (sessionId) {
       rememberSessionListScroll();
@@ -4605,6 +4467,7 @@ function toggleSettingsDrawer() {
     requestFocusRestore();
   }
   state.settingsOpen = opening;
+  state.newSessionSettingsOpen = false;
   withTimelineScrollPreserved(() => render());
 }
 
@@ -4706,12 +4569,12 @@ function syncComposerAttachButton() {
   if (!leadingControls) {
     return;
   }
-  const attachDisabled = state.pendingTurn || hasUploadingComposerAttachments();
+  const attachDisabled = state.submissionSending || hasUploadingComposerAttachments();
   if (attachButton) {
     attachButton.disabled = attachDisabled;
     return;
   }
-  const button = htmlToElement(`<button class="ghost icon-button attach-button" type="button" id="attach-button" aria-label="Attach files" title="Attach files"${attachDisabled ? ' disabled' : ''}>${UI.icon('attachment', { className: 'button-icon' })}</button>`);
+  const button = htmlToElement(`<button class="ghost icon-button attach-button" type="button" id="attach-button" aria-label="Attach files" title="Attach files"${attachDisabled ? ' disabled' : ''}>${UI.icon('plus', { className: 'button-icon' })}</button>`);
   listenRendered(button, 'click', openAttachmentPicker);
   leadingControls.appendChild(button);
 }
@@ -4869,6 +4732,7 @@ function refreshVisibleSessionCards() {
   }
   const viewport = SESSION_PAGINATION_API.captureViewport(sessionList, authRequestGeneration);
   sessionList.setAttribute('aria-busy', String(isCurrentSessionScopeLoading()));
+  CARD_POPOVER.close();
   sessionList.innerHTML = renderSessionCards();
   SESSION_PAGINATION_API.restoreViewport(sessionList, viewport, authRequestGeneration);
   return true;
@@ -4898,6 +4762,7 @@ function syncComposerStatusDisplay() {
   syncFeedback(document.querySelector('.runtime-feedback'));
   const stop = document.querySelector('#visible-stop-button');
   if (stop) stop.hidden = !state.pendingTurn || !state.turnId;
+  document.querySelector('#send-button')?.classList?.toggle?.('is-empty', !state.pendingTurn && !state.prompt.trim());
   if (pendingTurnStops.size) syncStopTurnButtons();
   const composerWrap = document.querySelector('.composer-wrap');
   if (!composerWrap) {
@@ -4919,8 +4784,8 @@ function syncComposerStatusDisplay() {
     if (current === composerStatusNode && composerStatusHtml === statusHtml || current.outerHTML === statusHtml) {
       composerStatusNode = current; composerStatusHtml = statusHtml; return;
     }
-    current.outerHTML = statusHtml;
-    composerStatusNode = composerWrap.querySelector('.composer-status');
+    reconcileWorkspaceNode(current, htmlToElement(statusHtml));
+    composerStatusNode = current;
     composerStatusHtml = statusHtml;
     return;
   }
@@ -5013,13 +4878,6 @@ function clipboardFilesFromPasteEvent(event) {
 async function handleComposerAttachmentFiles(files) {
   const normalizedFiles = Array.from(files || []).filter(Boolean);
   if (!normalizedFiles.length) {
-    return false;
-  }
-  if (state.pendingTurn) {
-    state.error = 'Wait for the current turn to finish before attaching files.';
-    state.status = 'Turn running';
-    state.statusTone = 'warn';
-    renderChatAtLatestIfFollowing(() => {});
     return false;
   }
   if (hasUploadingComposerAttachments()) {
@@ -6112,15 +5970,9 @@ async function onComposerSubmit(event) {
     return;
   }
   if (state.pendingTurn && state.sessionId) {
-    if (readyComposerAttachments().length) {
-      state.error = 'Attachments cannot be queued while a turn is running.';
-      state.status = 'Turn running';
-      state.statusTone = 'warn';
-      renderChatAtLatestIfFollowing(() => {});
-      return;
-    }
     if (isSlashCommandText(text)) {
-      queueMessageUntilTurnCompletes(state.sessionId, text);
+      state.error = 'Wait for the current turn to finish before running slash commands.';
+      renderChatAtLatestIfFollowing(() => {});
       return;
     }
     await steerRunningTurn(text);
@@ -6137,29 +5989,9 @@ async function steerRunningTurn(text) {
   }
   return sendDurableComposerMessage(normalizedText, {
     sessionId,
-    includeComposerAttachments: false,
+    includeComposerAttachments: true,
     submissionIdPrefix: 'steer:',
   });
-}
-
-function queueMessageUntilTurnCompletes(sessionId, text) {
-  const queued = enqueueQueuedMessage(sessionId, text);
-  if (state.sessionId !== sessionId) {
-    return;
-  }
-  if (!queued) {
-    state.error = 'Message could not be queued. Your draft is preserved.';
-    state.statusTone = 'warn';
-    renderChatAtLatestIfFollowing(() => {});
-    return;
-  }
-  if (String(state.prompt || '').trim() === String(text || '').trim()) {
-    clearPromptDraftForCurrentSession();
-  }
-  state.status = state.pendingTurn ? 'Turn running' : 'Starting turn';
-  state.statusTone = 'warn';
-  state.error = '';
-  renderChatAtLatestIfFollowing(() => {});
 }
 
 function isActiveTurnNotSteerableError(error) {
@@ -6185,17 +6017,10 @@ async function sendComposerMessage(text, options = {}) {
 }
 
 function createComposerSubmission(text, {
-  queuedMessageId = '',
   sessionId: preferredSessionId = '',
   includeComposerAttachments = true,
   submissionIdPrefix = '',
 } = {}) {
-  const existing = queuedMessageId
-    ? pendingSubmissionEntries().find((entry) => entry.queuedMessageId === queuedMessageId)
-    : null;
-  if (existing) {
-    return existing;
-  }
   const ownerKey = currentSubmissionOwnerKey();
   if (!ownerKey) {
     throw new Error('Sign in before sending a message.');
@@ -6224,7 +6049,6 @@ function createComposerSubmission(text, {
     nextAttemptAt: 0,
     error: '',
     retryable: true,
-    queuedMessageId,
   });
 }
 
@@ -6342,9 +6166,6 @@ function completeDeliveredSubmission(entry, normalized, payload, { recovered = f
     if (shouldAdoptSession) saveCurrentTimeline({ requireDurable: true });
     removeSubmissionOutboxEntry(entry.id);
   }
-  if (entry.queuedMessageId && sessionId) {
-    removeQueuedMessage(sessionId, entry.queuedMessageId);
-  }
   if (shouldAdoptSession) {
     saveCurrentTimeline();
   }
@@ -6437,9 +6258,6 @@ function failSubmissionDelivery(entry, error, { wasActiveDraft = false } = {}) {
     retryable,
     nextAttemptAt: unknown || retrySilently ? Date.now() + submissionRetryDelay(entry.attempts + (entry.confirmationAttempts || 0)) : 0,
   });
-  if (entry.queuedMessageId && entry.sessionId) {
-    setQueuedMessageSending(entry.sessionId, entry.queuedMessageId, false);
-  }
   const visible = state.timeline.find((item) => item?.submissionId === entry.id);
   if (!visible && wasActiveDraft) {
     state.timeline = [submissionTimelineItem(failed)];
@@ -6458,7 +6276,8 @@ function failSubmissionDelivery(entry, error, { wasActiveDraft = false } = {}) {
         ? 'Waiting to send'
         : 'Send failed';
     state.statusTone = preservesActiveTurn || unknown || retrySilently ? 'warn' : 'danger';
-    state.error = preservesActiveTurn || unknown || retrySilently ? '' : message;
+    state.error = isSteerSubmissionEntry(entry) && isActiveTurnNotSteerableError(error) && !unknown
+      ? message : preservesActiveTurn || unknown || retrySilently ? '' : message;
     renderChatAtLatestIfFollowing(() => {});
   } else {
     renderSessionListAfterBackgroundUpdate();
@@ -6466,6 +6285,31 @@ function failSubmissionDelivery(entry, error, { wasActiveDraft = false } = {}) {
   if (unknown || retrySilently) {
     scheduleSubmissionRetry();
   }
+}
+
+function restoreRejectedSteerDraft(entry) {
+  const owner = currentDraftOwnerKey();
+  const visible = state.sessionId === entry.sessionId;
+  const draft = visible ? { prompt: state.prompt, attachments: state.composerAttachments } : promptDraftStore.read(owner)[entry.sessionId];
+  // A replacement draft belongs to the user. Retain the rejected submission in
+  // the durable outbox for explicit retry rather than overwriting their work.
+  if (draft?.prompt || draft?.attachments?.length) return false;
+  const attachments = entry.attachments.map(uploaded => ({ id: uploaded.id, fileName: uploaded.fileName,
+    sizeBytes: uploaded.sizeBytes, status: 'ready', uploaded }));
+  if (!promptDraftStore.write(owner, entry.sessionId, { prompt: entry.text, attachments, updatedAt: Date.now() })) return false;
+  setBoundedEntry(state.promptDrafts, entry.sessionId, entry.text, 50);
+  if (visible) {
+    state.prompt = entry.text;
+    state.composerAttachments = UPLOADS.restore(owner, entry.sessionId, attachments);
+    state.timeline = state.timeline.filter(item => item.submissionId !== entry.id);
+    state.sessionHistoryItems = state.sessionHistoryItems.filter(item => item.submissionId !== entry.id);
+    state.error = 'The current turn cannot be steered right now. Your draft is preserved.';
+    if (state.pendingTurn) { state.status = 'Turn running'; state.statusTone = 'warn'; }
+    saveCurrentTimeline();
+  } else removeSubmissionFromTimelineCache(entry.sessionId, entry.id);
+  removeSubmissionOutboxEntry(entry.id);
+  renderChatAtLatestIfFollowing(() => {});
+  return true;
 }
 
 function isSteerSubmissionEntry(entry) {
@@ -6930,7 +6774,6 @@ async function streamTurnEvents(turnId, options = {}) {
   let eventId = '';
   let dataLines = [];
   let sawTerminalEvent = false;
-  let shouldReconcileQueuedCompletion = false;
   const replayingTurnHistory = state.lastTurnEventSequence == null;
   let reconciledReplayedAssistant = false;
   let hydratedForStreamReset = false;
@@ -6991,9 +6834,6 @@ async function streamTurnEvents(turnId, options = {}) {
       signal: controller.signal,
       isCurrent: () => state.streamAbortController === activeStreamController,
     });
-    shouldReconcileQueuedCompletion = !sawTerminalEvent
-      && !controller.signal.aborted
-      && pendingQueuedMessagesForCurrentSession().length > 0;
     if (!sawTerminalEvent
       && !controller.signal.aborted
       && state.pendingTurn
@@ -7045,10 +6885,6 @@ async function streamTurnEvents(turnId, options = {}) {
       activeStreamTurnId = '';
     }
     refreshChatDynamicUi();
-  }
-
-  if (shouldReconcileQueuedCompletion) {
-    await reconcileQueuedCompletion(turnId);
   }
 
   async function processSseFrame(frame) {
@@ -7527,20 +7363,6 @@ function safeRestrictedWorkStatus(status) {
   ].includes(value) ? value : 'completed';
 }
 
-async function reconcileQueuedCompletion(turnId) {
-  const sessionId = state.sessionId;
-  if (!sessionId || state.turnId !== turnId) {
-    return;
-  }
-  await refreshCurrentSessionMetadata({ hydrateTimeline: true });
-  if (state.sessionId !== sessionId) {
-    return;
-  }
-  if (!state.pendingTurn && pendingQueuedMessagesForSession(sessionId).length > 0) {
-    void sendNextQueuedMessage(sessionId);
-  }
-}
-
 function isRecoverableBackgroundStreamError(turnId, error) {
   return ![401, 403].includes(error?.status)
     && (!error?.status || isRetryableStreamError(error))
@@ -7792,20 +7614,6 @@ function applyTurnEvent(event, assistantEntry, { deferPresentation = false } = {
       recordSessionTerminalTurn(event.turnId, event.status || 'completed');
       state.streamWasBackgrounded = false;
       {
-        const completedSessionId = state.sessionId;
-        restoreStaleQueuedMessagesForSession(completedSessionId);
-        const hasQueuedMessage = pendingQueuedMessagesForSession(completedSessionId).length > 0;
-        if (hasQueuedMessage) {
-          state.status = 'Starting turn';
-          state.statusTone = 'warn';
-          state.turnId = null;
-          stopStream();
-          void refreshCurrentSessionMetadata();
-          void sendNextQueuedMessage(completedSessionId);
-          break;
-        }
-      }
-      {
         const runtimeStatus = runtimeStatusForTurnStatus(event.status);
         state.status = runtimeStatus.status;
         state.statusTone = runtimeStatus.tone;
@@ -7831,9 +7639,6 @@ function applyTurnEvent(event, assistantEntry, { deferPresentation = false } = {
       surfaceTimelineError(event.turnId, event.details || event.message || 'Turn failed');
       break;
   }
-  if (!state.pendingTurn && state.sessionId) {
-    restoreStaleQueuedMessagesForSession(state.sessionId);
-  }
   // Snapshot replay applies every event in order but publishes one projection.
   // Rendering and serializing complete histories once per replayed message
   // causes visible catch-up and quadratic temporary allocation.
@@ -7847,9 +7652,6 @@ function applyTurnEvent(event, assistantEntry, { deferPresentation = false } = {
     scheduleCurrentTimelineSave();
   } else {
     saveCurrentTimeline();
-  }
-  if (!state.pendingTurn && state.sessionId && pendingQueuedMessagesForCurrentSession().length && event.type !== 'turn.completed') {
-    void sendNextQueuedMessage(state.sessionId);
   }
   if (shouldCoalesceDynamicUpdate) {
     const assistantChanged = event.type.startsWith('assistant.');
@@ -8264,10 +8066,8 @@ async function refreshCurrentSessionMetadata({
     }
     if (!isCurrent()) return null;
     state.sessionRefreshOutcome = state.sessionHistoryError || state.sessionStatusError ? 'partial' : 'success';
-    if (resource !== 'history' && !state.pendingTurn) restoreStaleQueuedMessagesForSession(sessionId);
     nextTimelineRestoreSnapshot = snapshot;
     renderChatWithTimelineRestored(() => {});
-    if (resource !== 'history' && hydrateTimeline && !state.pendingTurn && pendingQueuedMessagesForSession(sessionId).length > 0) void sendNextQueuedMessage(sessionId);
     return session;
   } catch (error) {
     if (!isCurrent()) return null;
@@ -8370,9 +8170,6 @@ async function refreshCurrentSessionStatus({ viewportSnapshot = null, signal = n
   nextTimelineRestoreSnapshot = SESSION_READING.isCurrent(viewportSnapshot) ? viewportSnapshot : captureTimelineViewport();
   renderChatWithTimelineRestored(() => {});
   nextTimelineRestoreSnapshot = null;
-  if (!state.pendingTurn && pendingQueuedMessagesForSession(sessionId).length > 0) {
-    void sendNextQueuedMessage(sessionId);
-  }
   return session;
 }
 
@@ -9698,7 +9495,9 @@ function upsertSession(session) {
   }
   for (const scope of ['all', 'favorites', 'archived']) {
     if (sessionBelongsToScope(next, scope) && sessionMatchesDirectoryProject(next, scope)) {
-      upsertSessionInScope(scope, next);
+      if (scope === currentScope || state.sessionsLoadedByScope[scope] === true) {
+        upsertSessionInScope(scope, next);
+      }
     } else {
       removeSessionFromScope(scope, next.id);
     }
@@ -10083,66 +9882,6 @@ function persistTimelineCacheCheckpoint({ requireDurable = false } = {}) {
   return true;
 }
 
-function loadQueuedMessages() {
-  const queue = new Map();
-  try {
-    const parsed = JSON.parse(localStorage.getItem(QUEUED_MESSAGES_KEY) || '{"sessions":[]}');
-    const sessions = Array.isArray(parsed?.sessions)
-      ? parsed.sessions
-      : [];
-    for (const session of sessions) {
-      const sessionId = typeof session?.sessionId === 'string' ? session.sessionId : '';
-      const messages = Array.isArray(session?.messages)
-        ? session.messages
-          .map((message) => normalizeQueuedMessage(message))
-          .filter(Boolean)
-          .slice(0, 20)
-        : [];
-      if (sessionId && messages.length) {
-        queue.set(sessionId, messages);
-      }
-    }
-  } catch (_error) {
-    removeOptionalStoredValue(QUEUED_MESSAGES_KEY);
-  }
-  return queue;
-}
-
-function persistQueuedMessages() {
-  const sessions = [...state.queuedMessages.entries()]
-    .map(([sessionId, messages]) => ({
-      sessionId,
-      messages: (Array.isArray(messages) ? messages : []).map((message) => normalizeQueuedMessage(message)).filter(Boolean).slice(0, 20),
-    }))
-    .filter((entry) => entry.sessionId && entry.messages.length)
-    .slice(-50);
-  try {
-    localStorage.setItem(QUEUED_MESSAGES_KEY, JSON.stringify({ sessions }));
-    return true;
-  } catch (error) {
-    console.warn('[codex-web] queued messages persist failed', error);
-    return false;
-  }
-}
-
-function normalizeQueuedMessage(message) {
-  const text = typeof message?.text === 'string' ? message.text.trim() : '';
-  if (!text) {
-    return null;
-  }
-  const id = typeof message?.id === 'string' && message.id
-    ? message.id
-    : `queued_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const createdAt = typeof message?.createdAt === 'string' && message.createdAt
-    ? message.createdAt
-    : new Date().toISOString();
-  return {
-    id,
-    text,
-    createdAt,
-  };
-}
-
 function loadSubmissionOutbox() {
   const outbox = new Map();
   const legacyEntries = [];
@@ -10322,7 +10061,6 @@ function normalizeSubmissionOutboxEntry(entry, { restore = false } = {}) {
     nextAttemptAt: Math.max(0, Number(entry.nextAttemptAt) || 0),
     error: String(entry.error || '').slice(0, 1000),
     retryable: status !== 'submitted' && (status === 'outcome_unknown' || entry.retryable !== false),
-    queuedMessageId: String(entry.queuedMessageId || '').trim(),
   };
 }
 
@@ -10522,9 +10260,6 @@ function cancelSubmission(submissionId) {
     return false;
   }
   removeSubmissionOutboxEntry(submissionId);
-  if (current.queuedMessageId && current.sessionId) {
-    removeQueuedMessage(current.sessionId, current.queuedMessageId);
-  }
   if (state.sessionId === current.sessionId || (!current.sessionId && state.activeSubmissionId === submissionId)) {
     state.timeline = state.timeline.filter((item) => item?.submissionId !== submissionId);
     state.sessionHistoryItems = state.sessionHistoryItems.filter((item) => item?.submissionId !== submissionId);

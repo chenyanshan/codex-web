@@ -1888,6 +1888,7 @@ export class CodexWebRuntime {
         clientUserMessageId,
       });
       this.append(expectedTurnId, { id: createEventId(), type: 'user.message', turnId: expectedTurnId, threadId,
+        ...(Array.isArray(input.attachments) && input.attachments.length ? { attachments: input.attachments } : {}),
         text: codexInput.find(item => item.type === 'text')?.text ?? input.text, clientMessageId: input.clientMessageId ?? (clientUserMessageId ? crypto.createHash('sha256').update(clientUserMessageId).digest('hex').slice(0, 24) : undefined) });
       await this.recordAcceptedInstruction(threadId);
       return { turnId: expectedTurnId };

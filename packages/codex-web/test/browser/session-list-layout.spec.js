@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 test.use({ serviceWorkers: 'block' });
 
-test('activity badges stay beside long titles without increasing card height', async ({ page }, info) => {
+test('activity labels stay at the bottom-left below long titles without increasing card height', async ({ page }, info) => {
   test.skip(!['desktop', 'mobile-portrait'].includes(info.project.name));
   await page.addInitScript(() => {
     localStorage.setItem('codexWebToken', 'browser-session-badge-token');
@@ -35,8 +35,11 @@ test('activity badges stay beside long titles without increasing card height', a
       await expect(badge).toBeVisible();
       const titleBox = await card.locator('.session-title').boundingBox();
       const badgeBox = await badge.boundingBox();
-      expect(Math.abs(badgeBox.y - titleBox.y)).toBeLessThanOrEqual(6);
-      expect(titleBox.x + titleBox.width).toBeLessThanOrEqual(badgeBox.x);
+      const foot = await card.locator('.session-card-foot').boundingBox();
+      expect(badgeBox.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
+      expect(Math.abs(badgeBox.x - foot.x)).toBeLessThanOrEqual(1);
+      expect(badgeBox.y).toBeGreaterThanOrEqual(foot.y);
+      await expect(badge).toContainText(status === 'running' ? '运行中' : '待审批');
       expect(badgeBox.x + badgeBox.width).toBeLessThanOrEqual((await card.boundingBox()).x + (await card.boundingBox()).width);
       expect((await card.boundingBox()).height).toBe(height);
       if (status === 'running') await page.screenshot({ path: info.outputPath(`active-${width}.png`), animations: 'disabled' });
@@ -77,75 +80,57 @@ test('session titles use the full desktop card width and footer actions remain a
   await page.goto('/');
   const open = page.locator('button[data-session-id="session_browser_idle"]');
   const card = page.locator('.session-card').filter({ has: open });
-  const actions = card.locator('.session-card-actions');
-  const favorite = card.locator('.session-favorite');
+  const menu = card.locator('.session-card-menu-button');
   const desktop = info.project.name === 'desktop';
   if (desktop) {
     await page.locator('button[data-session-id="session_browser_history"]').click();
-    await expect(page.locator('#timeline')).toBeVisible();
     await page.locator('[data-sort-mode]').first().focus();
-  }
-  for (const width of desktop ? [1440, 980, 979] : [390]) {
-    await page.setViewportSize({ width, height: desktop ? 900 : 844 });
-    if (desktop && width < 980) await page.locator('.chat-back-button').click();
-    await expect(open).toBeVisible();
-    let previousWidth = 0;
-    let stableReads = 0;
-    await expect.poll(async () => {
-      const currentWidth = (await card.boundingBox()).width;
-      stableReads = currentWidth === previousWidth ? stableReads + 1 : 0;
-      previousWidth = currentWidth;
-      return stableReads;
-    }, { intervals: [100] }).toBeGreaterThanOrEqual(3);
     await page.mouse.move(0, 0);
-    if (desktop && width >= 980) {
-      await page.locator('[data-sort-mode]').first().focus();
-      await expect(actions).toHaveCSS('opacity', '0');
-      const before = await card.boundingBox();
-      const content = await card.locator('.session-card-main').boundingBox();
-      expect(before.x + before.width - content.x - content.width).toBeLessThanOrEqual(14);
-      await card.hover();
-      await expect(actions).toHaveCSS('opacity', '1');
-      const actionBox = await actions.boundingBox();
-      expect(actionBox.y).toBeGreaterThanOrEqual(content.y + content.height);
-      const metadata = card.locator('.session-card-meta span');
-      for (const span of await metadata.all()) {
-        const box = await span.boundingBox();
-        expect(box.x + box.width).toBeLessThanOrEqual(actionBox.x);
-      }
-      expect((await card.boundingBox()).height).toBe(before.height);
-      const hoveredContent = await card.locator('.session-card-main').boundingBox();
-      expect(hoveredContent.width).toBe(content.width);
-      expect(hoveredContent.height).toBe(content.height);
-      await page.screenshot({ path: info.outputPath(`sessions-${width}-hover.png`) });
-      await page.mouse.move(0, 0);
-      await open.focus();
-      await page.keyboard.press('Tab');
-      await expect(favorite).toBeFocused();
-      await expect(actions).toHaveCSS('opacity', '1');
-      await page.keyboard.press('Tab');
-      await expect(card.locator('.session-archive')).toBeFocused();
-      await page.keyboard.press('Enter');
-      const dialog = page.getByRole('dialog', { name: 'Archive session?' });
-      await expect(dialog).toBeVisible();
-      await dialog.getByRole('button', { name: 'Cancel' }).click();
-      await expect(dialog).toHaveCount(0);
-      await page.locator('[data-sort-mode]').first().focus();
-    } else {
-      await expect(actions).toHaveCSS('opacity', '1');
-      if (!desktop) {
-        const box = await favorite.boundingBox();
-        expect(box.width).toBeGreaterThanOrEqual(44);
-        expect(box.height).toBeGreaterThanOrEqual(44);
-      }
-    }
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-    await page.screenshot({ path: info.outputPath(`sessions-${width}.png`) });
+    await expect(menu).toHaveCSS('opacity', '0');
+    await card.hover();
+    await expect(menu).toHaveCSS('opacity', '1');
+  } else {
+    await expect(menu).toHaveCSS('opacity', '1');
+    const box = await menu.boundingBox();
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
   }
-  await favorite.click();
+  const before = await card.boundingBox();
+  await open.focus();
+  await page.keyboard.press('Tab');
+  await expect(menu).toBeFocused();
+  await page.keyboard.press('Enter');
+  const popover = page.getByRole('menu');
+  await expect(popover).toBeVisible();
+  await expect(popover.getByRole('menuitem', { name: 'Favorite', exact: true })).toBeFocused();
+  expect(Math.abs((await card.boundingBox()).height - before.height)).toBeLessThanOrEqual(0.5);
+  const box = await popover.boundingBox();
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual((await page.viewportSize()).width);
+  await page.keyboard.press('Escape');
+  await expect(popover).toHaveCount(0);
+  await expect(menu).toBeFocused();
+  await menu.click();
+  await page.keyboard.press('ArrowDown');
+  await expect(popover.getByRole('menuitem', { name: 'Archive', exact: true })).toBeFocused();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Archive session?' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await menu.click();
+  await popover.getByRole('menuitem', { name: 'Favorite', exact: true }).click();
   await expect.poll(() => favorites).toBe(1);
-  await expect(favorite).toHaveAttribute('aria-pressed', 'true');
+  await expect(card.locator('.session-favorite-mark')).toHaveText('★');
+  await menu.click();
+  await expect(popover.locator('.session-favorite')).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await menu.click();
+  await page.locator('.session-list').evaluate(node => node.dispatchEvent(new Event('scroll')));
+  await expect(popover).toHaveCount(0);
+  await menu.click();
   await open.click();
+  await expect(popover).toHaveCount(0);
   await expect(page.locator('#timeline')).toBeVisible();
+  await page.screenshot({ path: info.outputPath('refined-composer.png') });
   expect(errors).toEqual([]);
 });

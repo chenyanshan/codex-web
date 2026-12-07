@@ -4503,11 +4503,12 @@ test('runtime steers text and attachment input through the owning active turn', 
     interruptTurn: async () => {},
     respondToApproval: async () => {},
   };
+  const eventBus = new CodexWebEventBus();
   const runtime = new CodexWebRuntime({
     codexBin: 'codex',
     defaultCwd: '/workspace',
     client,
-    eventBus: new CodexWebEventBus(),
+    eventBus,
   });
   await runtime.readSession('thread_steer');
 
@@ -4541,6 +4542,9 @@ test('runtime steers text and attachment input through the owning active turn', 
     type: 'localImage',
     path: '/workspace/uploads/diagram.png',
   });
+  const liveUser = eventBus.snapshot('turn_steer').map(entry => entry.event).find(event => event.type === 'user.message');
+  assert.equal(liveUser?.type, 'user.message');
+  if (liveUser?.type === 'user.message') assert.deepEqual(liveUser.attachments?.map(item => item.localPath), ['/workspace/uploads/spec.pdf', '/workspace/uploads/diagram.png']);
   const reopened = await runtime.readSession('thread_steer');
   assert.equal(reopened?.timeline.find(item => item.role === 'user')?.text, steerCalls[0].input[0].text,
     'steered attachments must survive a timeline reload');

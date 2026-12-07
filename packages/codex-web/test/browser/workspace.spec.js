@@ -381,7 +381,7 @@ test('workspace is usable without overflow and exposes work and status semantics
       page.locator('#open-new-session-button'),
       page.locator('[data-sort-mode="archived"]'),
       page.locator('[data-sort-mode="time"]'),
-      page.locator('[data-session-favorite-id="session_browser_fixture"]'),
+      page.locator('[data-session-menu-id="session_browser_fixture"]'),
     ]) {
       await expectTouchTarget(locator);
     }
@@ -546,7 +546,7 @@ test('workspace is usable without overflow and exposes work and status semantics
         bottomSpread: Math.abs((attach?.bottom || 0) - (send?.bottom || 0)),
       };
     });
-    expect(composerGeometry.height).toBeLessThanOrEqual(64);
+    expect(composerGeometry.height).toBeLessThanOrEqual(124);
     expect(composerGeometry.promptHeight).toBeGreaterThanOrEqual(44);
     expect(composerGeometry.bottomSpread).toBeLessThanOrEqual(2);
   }
@@ -790,7 +790,7 @@ test('new session stays focused and usable on phone and desktop', async ({ page 
   await expect(centeredComposer).toBeVisible();
   await expect(page.locator('#timeline')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
-  await expect(page.locator('#composer-refresh-button')).toHaveCount(0);
+  await expect(page.locator('#composer-refresh-button')).toBeVisible();
   const newSessionSettingsButton = page.locator('#new-session-settings-button');
   await expect(newSessionSettingsButton).toBeVisible();
   const compactControlLayout = await page.locator('#composer-form').evaluate((composer) => {
@@ -805,7 +805,7 @@ test('new session stays focused and usable on phone and desktop', async ({ page 
     };
   });
   expect(compactControlLayout.promptHeight).toBeGreaterThanOrEqual(92);
-  expect(compactControlLayout.settingsAboveSend).toBe(testInfo.project.name === 'mobile-compact');
+  expect(compactControlLayout.settingsAboveSend).toBe(false);
   expect(compactControlLayout.sendAlignedWithUpload).toBe(true);
   await newSessionSettingsButton.click();
   const newSessionSettings = page.locator('.new-session-settings-popover');

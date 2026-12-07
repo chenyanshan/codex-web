@@ -27,7 +27,7 @@ test('compact running header and circular latest control remain usable with long
   await expect(page.locator('#timeline')).toContainText('Review step 11');
   const stop = page.getByRole('button', { name: 'Stop', exact: true });
   await expect(stop).toBeVisible(); await expect(stop.locator('svg')).toBeVisible();
-  expect(await stop.textContent()).toBe('');
+  expect(await stop.textContent()).toBe('Stop');
   await page.locator('#timeline').evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); });
   const latest = page.getByRole('button', { name: 'Back to latest', exact: true });
   await expect(latest).toBeVisible();

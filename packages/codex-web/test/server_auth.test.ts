@@ -313,14 +313,14 @@ test('GET /api/models includes effective Codex config defaults in the existing r
   }
 });
 
-test('POST /api/sessions/:sessionId/attachments stores uploads in the session project', async () => {
+test('POST /api/sessions/:sessionId/attachments stores uploads in the session project during a running turn', async () => {
   const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-web-upload-state-'));
   const projectDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-web-upload-project-'));
   const server = createCodexWebServer({
     auth: createAcceptingAuth(),
     runtime: {
       ...createRuntimeStub(),
-      readSessionMetadata: async () => ({ id: 'thread_1', cwd: projectDir }),
+      readSessionMetadata: async () => ({ id: 'thread_1', cwd: projectDir, activeTurnId: 'running_turn', activityState: 'running' }),
       readSession: async () => { throw new Error('Full history must not block uploads'); },
     } as any,
     config: createConfig({ stateDir }),

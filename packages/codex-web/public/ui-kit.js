@@ -6,6 +6,7 @@
     admin: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
     archive: '<rect x="3" y="5" width="18" height="4" rx="1"/><path d="M5 9v10h14V9M9 13h6"/>',
     arrowLeft: '<path d="m15 18-6-6 6-6"/>',
+    arrowUp: '<path d="M12 19V5m-7 7 7-7 7 7"/>',
     arrowDown: '<path d="M12 5v14m-7-7 7 7 7-7"/>',
     attachment: '<path d="m21.4 11.6-8.9 8.9a6 6 0 0 1-8.5-8.5l9.6-9.6a4 4 0 0 1 5.7 5.7l-9.6 9.6a2 2 0 0 1-2.8-2.8l8.9-8.9"/>',
     check: '<path d="m5 12 4 4L19 6"/>',
@@ -175,11 +176,76 @@
     `;
   }
 
+  function positionPopover(node, trigger, above = false) {
+    if (!trigger.getBoundingClientRect) return;
+    const rect = trigger.getBoundingClientRect();
+    const width = document.documentElement.clientWidth;
+    const height = window.innerHeight;
+    node.style.left = `${Math.max(8, Math.min(rect.left, width - node.offsetWidth - 8))}px`;
+    node.style.top = `${Math.max(8, Math.min(above ? rect.top - node.offsetHeight - 8 : rect.bottom + 6, height - node.offsetHeight - 8))}px`;
+  }
+
+  // One transient menu and one abortable listener scope; no retained card nodes.
+  function createPopoverController() {
+    let active = null;
+    function close(restore = false) {
+      if (!active) return;
+      const { node, trigger, controller } = active;
+      active = null;
+      controller.abort();
+      node.remove();
+      trigger.setAttribute('aria-expanded', 'false');
+      if (restore && trigger.isConnected) trigger.focus();
+    }
+    function open(trigger, html) {
+      const same = active?.trigger === trigger;
+      close();
+      if (same) return;
+      const node = document.createElement('div');
+      node.className = 'session-card-popover';
+      node.setAttribute('role', 'menu');
+      node.setAttribute('aria-label', trigger.getAttribute('aria-label') || '');
+      node.innerHTML = html;
+      document.body.appendChild(node);
+      const controller = new AbortController();
+      active = { node, trigger, controller };
+      const options = { signal: controller.signal };
+      trigger.setAttribute('aria-expanded', 'true');
+      positionPopover(node, trigger);
+      const items = () => [...node.querySelectorAll('button:not(:disabled)')];
+      items()[0]?.focus();
+      document.addEventListener('click', event => {
+        if (!node.contains(event.target) && !trigger.contains(event.target)) close();
+      }, options);
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); close(true); }
+        if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+          event.preventDefault();
+          const list = items(), index = list.indexOf(document.activeElement);
+          list[event.key === 'Home' ? 0 : event.key === 'End' ? list.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length]?.focus();
+        }
+      }, { ...options, capture: true });
+      document.addEventListener('focusin', event => { if (!node.contains(event.target) && event.target !== trigger) close(); }, options);
+      document.addEventListener('scroll', event => { if (!node.contains(event.target)) close(); }, { ...options, capture: true });
+      window.addEventListener('resize', () => close(), options);
+    }
+    return Object.freeze({ open, close });
+  }
+
   function createComposerRenderer(context) {
     const state = () => context.getState();
     const t = (...args) => context.translate(...args);
     const label = value => escapeHtml(t(value));
     const disabled = (value) => value ? ' disabled' : '';
+    let refreshUntil = 0;
+    function animateRefresh() {
+      refreshUntil = Date.now() + 550;
+      const button = context.document.querySelector('#composer-refresh-button');
+      if (!button) return;
+      button.classList.remove('is-spinning');
+      void button.offsetWidth;
+      button.classList.add('is-spinning');
+    }
 
     function attachmentStatusLabel(attachment) {
       const status = String(attachment?.status || 'ready');
@@ -225,103 +291,45 @@
       `;
     }
 
-    function renderQueuedMessages() {
-      const queued = context.pendingQueuedMessagesForCurrentSession();
-      if (!queued.length) {
-        return '';
-      }
-      return `
-            <div class="queued-messages" aria-label="${label('Queued messages')}" data-i18n-skip>
-              ${queued.map((message) => `
-                <div class="queued-message-row">
-                  <button type="button" class="ghost queued-message-expand" data-queued-expand="${escapeHtml(message.id)}" aria-expanded="${state().expandedQueuedMessageId === message.id}" aria-label="${label('View queued message')}"><span class="queued-message-text" data-i18n-skip>${escapeHtml(message.text.slice(0, 180))}</span></button>
-                  <button class="ghost queued-message-delete" type="button" data-queued-message-id="${escapeHtml(message.id)}" aria-label="${label('Delete queued message')}">${label('Delete')}</button>
-                  ${state().expandedQueuedMessageId === message.id ? `<div class="queued-message-content"><textarea id="queued-message-content" rows="6" readonly aria-label="${label('Queued message text')}" data-i18n-skip>${escapeHtml(message.text)}</textarea><button type="button" class="ghost" data-queued-copy="${escapeHtml(message.id)}">${label('Copy')}</button></div>` : ''}
-                </div>
-              `).join('')}
-            </div>
-      `;
-    }
-
-    function bindQueuedMessages() {
-      for (const button of context.document.querySelectorAll('[data-queued-message-id]')) {
-        context.listenRendered(button, 'click', () => {
-          context.removeQueuedMessage(context.currentQueuedSessionId(), button.getAttribute('data-queued-message-id') || '');
-        });
-      }
-      for (const button of context.document.querySelectorAll('[data-queued-expand]')) {
-        context.listenRendered(button, 'click', () => {
-          const id = button.getAttribute('data-queued-expand');
-          state().expandedQueuedMessageId = state().expandedQueuedMessageId === id ? '' : id;
-          context.renderChatWithTimelineRestored(() => {});
-        });
-      }
-      for (const button of context.document.querySelectorAll('[data-queued-copy]')) {
-        context.listenRendered(button, 'click', async () => {
-          const message = context.queuedMessagesForCurrentSession().find(item => item.id === button.getAttribute('data-queued-copy'));
-          if (!message) return;
-          const copied = await context.copyTextToClipboard(message.text, '#queued-message-content');
-          if (button.isConnected) button.textContent = t(copied ? 'Copied' : 'Select text to copy');
-        });
-      }
-    }
+    function settingsPrefix() { return context.canConfigureNewSessionDraft() ? 'new-session' : 'composer'; }
 
     function renderSettingsButton() {
-      return `<button class="ghost icon-button compact-refresh new-session-settings-button" type="button" id="new-session-settings-button" aria-label="Model and thinking effort" title="Model and thinking effort" aria-expanded="${String(state().newSessionSettingsOpen)}">${icon('settings', { className: 'button-icon' })}<span class="visually-hidden">Model and thinking effort</span></button>`;
+      const id = context.canConfigureNewSessionDraft() ? 'new-session-settings-button' : 'composer-model-button';
+      return `<button class="ghost composer-model-pill" type="button" id="${id}" aria-label="${label('Model and thinking effort')}" title="${label('Model and thinking effort')}" aria-haspopup="dialog" aria-expanded="${String(state().newSessionSettingsOpen)}"><span data-i18n-skip>${escapeHtml(context.configuredSessionModelStatus())}</span>${icon('chevronDown', { className: 'button-icon' })}</button>`;
     }
 
     function renderSettingsPopover() {
       const current = state();
-      if (!context.canConfigureNewSessionDraft() || !current.newSessionSettingsOpen) {
-        return '';
-      }
-      return `
-          <div class="new-session-settings-popover" role="dialog" aria-label="Model and thinking effort">
-            <div class="control-group">
-              <label for="new-session-model-select">Model</label>
-              <select id="new-session-model-select" name="newSessionModel" data-i18n-skip>${context.renderModelOptions(current.model)}</select>
-            </div>
-            <div class="control-group">
-              <label for="new-session-reasoning-select">Thinking effort</label>
-              <select id="new-session-reasoning-select" name="newSessionReasoningEffort" data-i18n-skip>
-                ${context.renderReasoningOptions(current.reasoningEffort, current.model)}
-              </select>
-            </div>
-          </div>
-      `;
+      if (!current.newSessionSettingsOpen) return '';
+      const prefix = settingsPrefix();
+      return `<div class="new-session-settings-popover" role="dialog" aria-label="${label('Model and thinking effort')}">
+        <div class="control-group"><label for="${prefix}-model-select">Model</label>
+          <select id="${prefix}-model-select" data-i18n-skip>${context.renderModelOptions(current.model)}</select></div>
+        <div class="control-group"><label for="${prefix}-reasoning-select">Thinking effort</label>
+          <select id="${prefix}-reasoning-select" data-i18n-skip>${context.renderReasoningOptions(current.reasoningEffort, current.model)}</select></div>
+        ${context.renderSettingsFeedback()}
+      </div>`;
     }
 
     function renderLeadingControls() {
       const current = state();
       const expandButton = context.isDesktopLayout() ? '' : `<button class="ghost icon-button composer-expand-button${current.composerExpanded ? ' is-expanded' : ''}" type="button" id="composer-expand-button" aria-label="${current.composerExpanded ? 'Collapse message editor' : 'Expand message editor'}" aria-expanded="${String(current.composerExpanded)}"${current.composerCanExpand || current.composerExpanded ? '' : ' hidden'}>${icon('chevronDown', { className: 'button-icon' })}</button>`;
-      const attachButton = current.composerExpanded ? '' : `<button class="ghost icon-button attach-button" type="button" id="attach-button" aria-label="Attach files" title="Attach files"${disabled(current.pendingTurn || current.submissionSending || context.hasUploadingComposerAttachments())}>${icon('attachment', { className: 'button-icon' })}</button>`;
-      return `<div class="composer-leading-controls">${expandButton}${attachButton}</div>`;
+      const attachButton = current.composerExpanded ? '' : `<button class="ghost icon-button attach-button" type="button" id="attach-button" aria-label="Attach files" title="Attach files"${disabled(current.submissionSending || context.hasUploadingComposerAttachments())}>${icon('plus', { className: 'button-icon' })}</button>`;
+      return `<div class="composer-leading-controls">${expandButton}${attachButton}${renderSettingsButton()}</div>`;
     }
 
-    function renderTrailingControls({ includeNewSessionSettings = false } = {}) {
-      const settingsButton = includeNewSessionSettings && context.canConfigureNewSessionDraft()
-        ? renderSettingsButton()
-        : '';
-      return `<div class="composer-trailing-controls${settingsButton ? ' has-new-session-settings' : ''}">${settingsButton}<button class="primary icon-button compact-send" type="submit" id="send-button" aria-label="Send" title="Send"${disabled(state().submissionSending || context.hasUploadingComposerAttachments())}>${icon('send', { className: 'button-icon' })}<span class="visually-hidden">Send</span></button></div>`;
-    }
-
-    function renderMessageEditor({ desktop = false } = {}) {
+    function renderTrailingControls() {
       const current = state();
-      const className = context.composerStateClassName();
-      const textarea = `<textarea id="prompt-input" name="prompt" rows="1" placeholder="Message">${context.escapeHtml(current.prompt)}</textarea>`;
-      if (!desktop) {
-        return `<div class="message-editor-shell ${className}">${textarea}</div>`;
-      }
-      const secondaryAction = context.canConfigureNewSessionDraft()
-        ? renderSettingsButton()
-        : `<button class="ghost icon-button compact-refresh" type="button" id="composer-refresh-button" aria-label="Refresh session" title="Refresh session">${icon('refresh', { className: 'button-icon' })}<span class="visually-hidden">Refresh</span></button>`;
-      return `<div class="message-editor-shell ${className}">${textarea}<div class="composer-toolbar">${renderLeadingControls()}<div class="composer-action-buttons">${secondaryAction}<button class="primary icon-button compact-send" type="submit" id="send-button" aria-label="Send" title="Send"${disabled(current.submissionSending || context.hasUploadingComposerAttachments())}>${icon('send', { className: 'button-icon' })}<span class="visually-hidden">Send</span></button></div></div></div>`;
+      const stop = `<button class="ghost composer-stop-button" id="visible-stop-button" type="button"${current.pendingTurn && current.turnId ? '' : ' hidden'} aria-label="${label('Stop')}"${context.stopTurnBusyAttributes()}>${icon('stop', { className: 'button-icon' })}<span>${label('Stop')}</span></button>`;
+      return `<div class="composer-trailing-controls"><button class="ghost icon-button compact-refresh${Date.now() < refreshUntil ? ' is-spinning' : ''}" type="button" id="composer-refresh-button" aria-label="Refresh session" title="Refresh session">${icon('refresh', { className: 'button-icon' })}</button>${stop}<button class="primary icon-button compact-send${!current.pendingTurn && !current.prompt.trim() ? ' is-empty' : ''}" type="submit" id="send-button" aria-label="Send" title="Send"${disabled(current.submissionSending || context.hasUploadingComposerAttachments())}>${icon('arrowUp', { className: 'button-icon' })}<span class="visually-hidden">Send</span></button></div>`;
+    }
+
+    function renderMessageEditor() {
+      const current = state();
+      return `<div class="message-editor-shell ${context.composerStateClassName()}"><textarea id="prompt-input" name="prompt" rows="1" placeholder="Message">${escapeHtml(current.prompt)}</textarea><div class="composer-toolbar">${renderLeadingControls()}${renderTrailingControls()}</div></div>`;
     }
 
     function toggleSettings() {
-      if (!context.canConfigureNewSessionDraft()) {
-        return;
-      }
       const current = state();
       const opening = !current.newSessionSettingsOpen;
       if (opening) context.rememberFocusReturn(context.document.activeElement);
@@ -329,38 +337,27 @@
       current.settingsOpen = false;
       current.newSessionSettingsOpen = opening;
       context.render();
-      if (opening) context.document.querySelector('#new-session-model-select')?.focus?.();
+      if (opening) context.document.querySelector(`#${settingsPrefix()}-model-select`)?.focus?.();
     }
 
     function bindSettings() {
-      const button = context.document.querySelector('#new-session-settings-button');
+      const button = context.document.querySelector('#new-session-settings-button') || context.document.querySelector('#composer-model-button');
       if (button) context.listenRendered(button, 'click', toggleSettings);
-      const model = context.document.querySelector('#new-session-model-select');
-      if (model) {
-        context.listenRendered(model, 'change', (event) => {
-          const current = state();
-          current.draftSettingsEdited = { ...current.draftSettingsEdited, model: true, reasoningEffort: true };
-          current.model = event.target.value;
-          current.reasoningEffort = current.model
-            ? context.reasoningEffortForModel(current.model, current.reasoningEffort)
-            : '';
-          context.render();
-          context.document.querySelector('#new-session-reasoning-select')?.focus?.();
-        });
-      }
-      const reasoning = context.document.querySelector('#new-session-reasoning-select');
-      if (reasoning) {
-        context.listenRendered(reasoning, 'change', (event) => {
-          state().draftSettingsEdited = { ...state().draftSettingsEdited, reasoningEffort: true };
-          state().reasoningEffort = event.target.value;
-        });
-      }
+      const popover = context.document.querySelector('.new-session-settings-popover');
+      if (popover && button) positionPopover(popover, button, true);
+      const prefix = settingsPrefix();
+      const model = context.document.querySelector(`#${prefix}-model-select`);
+      const reasoning = context.document.querySelector(`#${prefix}-reasoning-select`);
+      if (model) context.listenRendered(model, 'change', event => {
+        context.changeModel(event.target.value);
+        context.document.querySelector(`#${prefix}-reasoning-select`)?.focus?.();
+      });
+      if (reasoning) context.listenRendered(reasoning, 'change', event => context.changeReasoning(event.target.value));
     }
 
     function handleSettingsOutsideClick(event) {
-      if (!state().newSessionSettingsOpen || event?.target?.closest?.('#new-session-settings-button, .new-session-settings-popover')) {
-        return;
-      }
+      const inside = '#new-session-settings-button, #composer-model-button, .new-session-settings-popover';
+      if (!state().newSessionSettingsOpen || event?.target?.closest?.(inside) || event.composedPath?.().some(node => node.matches?.(inside))) return;
       context.requestFocusRestore();
       state().newSessionSettingsOpen = false;
       context.render();
@@ -372,9 +369,8 @@
     }
 
     return Object.freeze({
+      animateRefresh,
       renderAttachmentTray,
-      bindQueuedMessages,
-      renderQueuedMessages,
       bindSettings,
       handleSettingsOutsideClick,
       preservePromptFocus,
@@ -386,6 +382,7 @@
   }
 
   globalObject.CodexWebUi = Object.freeze({
+    createPopoverController,
     DEFAULT_SESSION_LAYOUT,
     applySessionLayout,
     bindSidebarTooltips,
