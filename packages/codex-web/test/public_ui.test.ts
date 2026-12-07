@@ -4541,8 +4541,8 @@ test('mobile and desktop composers share the tactile toolbar and preserve expans
   assert.match(shortHtml, /class="chat-header-actions"[\s\S]*id="settings-toggle"[^>]*>[\s\S]*class="button-icon button-icon-more"[\s\S]*<\/button>/u);
   assert.match(shortHtml, /id="attach-button"[^>]*aria-label="Attach files"[\s\S]*class="button-icon"[\s\S]*<\/button>/u);
   assert.match(shortHtml, /class="message-editor-shell [^"]*"/u);
-  assert.match(shortHtml, /class="compact-composer-row"[\s\S]*class="message-editor-shell [^"]*"[\s\S]*<textarea id="prompt-input"[\s\S]*class="composer-leading-controls"[\s\S]*id="attach-button"[\s\S]*class="composer-trailing-controls"[\s\S]*id="send-button"[^>]*aria-label="Send"/u);
-  assert.match(shortHtml, /class="composer-toolbar"[\s\S]*id="composer-refresh-button"/u);
+  assert.match(shortHtml, /class="compact-composer-row is-mobile"[\s\S]*class="composer-leading-controls"[\s\S]*id="attach-button"[\s\S]*class="message-editor-shell [^"]*"[\s\S]*<textarea id="prompt-input"[\s\S]*class="composer-trailing-controls"[\s\S]*id="send-button"[^>]*aria-label="Send"/u);
+  assert.doesNotMatch(shortHtml, /id="composer-refresh-button"/u);
   assert.match(shortHtml, /class="composer-wrap "/u);
   const shortComposerHtml = shortHtml.match(/<form class="composer[\s\S]*?<\/form>/u)?.[0] || '';
   assert.doesNotMatch(shortComposerHtml, /id="settings-toggle"/u);
@@ -4570,7 +4570,7 @@ test('mobile and desktop composers share the tactile toolbar and preserve expans
   assert.match(expandedHtml, /<div class="composer-leading-controls">[\s\S]*id="composer-expand-button"[\s\S]*class="button-icon"[\s\S]*<\/div>/u);
   assert.doesNotMatch(expandedHtml, /id="attach-button"/u);
   assert.match(expandedHtml, /<div class="message-editor-shell is-expanded"[\s\S]*<textarea id="prompt-input"[\s\S]*<div class="composer-trailing-controls"[\s\S]*id="send-button"[^>]*aria-label="Send"/u);
-  assert.match(expandedHtml, /class="composer-toolbar"[\s\S]*id="composer-refresh-button"/u);
+  assert.doesNotMatch(expandedHtml, /id="composer-refresh-button"/u);
   assert.match(expandedHtml, /<textarea id="prompt-input"[\s\S]*id="send-button"/u);
 
   const { api: desktopApi, context: desktopContext } = await loadAppHarness({ viewportWidth: 900, viewportHeight: 844, desktopPointer: true });
@@ -4643,7 +4643,7 @@ test('new-session composer offers selectable model and thinking effort alongside
   mobileApi.state.newSessionSettingsOpen = true;
   mobileApi.applyLanguage('zh-CN');
   const mobileHtml = mobileApi.renderChat().innerHTML;
-  assert.match(mobileHtml, /class="composer-leading-controls"[\s\S]*id="attach-button"[\s\S]*id="new-session-settings-button"[\s\S]*class="composer-trailing-controls"[\s\S]*id="send-button"/u);
+  assert.match(mobileHtml, /class="composer-leading-controls"[\s\S]*id="attach-button"[\s\S]*class="composer-trailing-controls has-new-session-settings"[\s\S]*id="new-session-settings-button"[\s\S]*id="send-button"/u);
   assert.match(mobileHtml, /aria-label="模型与思考强度"/u);
   assert.match(mobileHtml, /<label for="new-session-reasoning-select">思考强度<\/label>/u);
 
@@ -20389,7 +20389,7 @@ test('confirmed approval decisions cannot deadlock a brand-new unsent approval',
 test('existing composer model picker uses durable session settings and exposes offline retry', async () => {
   const writes = [];
   let offline = true;
-  const { api, context } = await loadAppHarness({ fetch: async (path, options) => {
+  const { api, context } = await loadAppHarness({ innerWidth: 1440, matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }), fetch: async (path, options) => {
     assert.equal(path, '/api/sessions/picker/settings');
     assert.equal(options.method, 'PATCH');
     const settings = JSON.parse(options.body);

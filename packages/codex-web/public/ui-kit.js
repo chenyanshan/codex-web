@@ -293,8 +293,11 @@
 
     function settingsPrefix() { return context.canConfigureNewSessionDraft() ? 'new-session' : 'composer'; }
 
-    function renderSettingsButton() {
+    function renderSettingsButton({ compact = false } = {}) {
       const id = context.canConfigureNewSessionDraft() ? 'new-session-settings-button' : 'composer-model-button';
+      if (compact) {
+        return `<button class="ghost icon-button compact-refresh new-session-settings-button is-compact" type="button" id="${id}" aria-label="${label('Model and thinking effort')}" title="${label('Model and thinking effort')}" aria-haspopup="dialog" aria-expanded="${String(state().newSessionSettingsOpen)}">${icon('settings', { className: 'button-icon' })}<span class="visually-hidden">${label('Model and thinking effort')}</span></button>`;
+      }
       return `<button class="ghost composer-model-pill" type="button" id="${id}" aria-label="${label('Model and thinking effort')}" title="${label('Model and thinking effort')}" aria-haspopup="dialog" aria-expanded="${String(state().newSessionSettingsOpen)}"><span data-i18n-skip>${escapeHtml(context.configuredSessionModelStatus())}</span>${icon('chevronDown', { className: 'button-icon' })}</button>`;
     }
 
@@ -311,22 +314,29 @@
       </div>`;
     }
 
-    function renderLeadingControls() {
+    function renderLeadingControls({ desktop = true } = {}) {
       const current = state();
-      const expandButton = context.isDesktopLayout() ? '' : `<button class="ghost icon-button composer-expand-button${current.composerExpanded ? ' is-expanded' : ''}" type="button" id="composer-expand-button" aria-label="${current.composerExpanded ? 'Collapse message editor' : 'Expand message editor'}" aria-expanded="${String(current.composerExpanded)}"${current.composerCanExpand || current.composerExpanded ? '' : ' hidden'}>${icon('chevronDown', { className: 'button-icon' })}</button>`;
+      const expandButton = desktop || context.isDesktopLayout() ? '' : `<button class="ghost icon-button composer-expand-button${current.composerExpanded ? ' is-expanded' : ''}" type="button" id="composer-expand-button" aria-label="${current.composerExpanded ? 'Collapse message editor' : 'Expand message editor'}" aria-expanded="${String(current.composerExpanded)}"${current.composerCanExpand || current.composerExpanded ? '' : ' hidden'}>${icon('chevronDown', { className: 'button-icon' })}</button>`;
       const attachButton = current.composerExpanded ? '' : `<button class="ghost icon-button attach-button" type="button" id="attach-button" aria-label="Attach files" title="Attach files"${disabled(current.submissionSending || context.hasUploadingComposerAttachments())}>${icon('plus', { className: 'button-icon' })}</button>`;
-      return `<div class="composer-leading-controls">${expandButton}${attachButton}${renderSettingsButton()}</div>`;
+      return `<div class="composer-leading-controls">${expandButton}${attachButton}${desktop ? renderSettingsButton() : ''}</div>`;
     }
 
-    function renderTrailingControls() {
+    function renderTrailingControls({ desktop = true, includeNewSessionSettings = false } = {}) {
       const current = state();
       const stop = `<button class="ghost composer-stop-button" id="visible-stop-button" type="button"${current.pendingTurn && current.turnId ? '' : ' hidden'} aria-label="${label('Stop')}"${context.stopTurnBusyAttributes()}>${icon('stop', { className: 'button-icon' })}<span>${label('Stop')}</span></button>`;
-      return `<div class="composer-trailing-controls"><button class="ghost icon-button compact-refresh${Date.now() < refreshUntil ? ' is-spinning' : ''}" type="button" id="composer-refresh-button" aria-label="Refresh session" title="Refresh session">${icon('refresh', { className: 'button-icon' })}</button>${stop}<button class="primary icon-button compact-send${!current.pendingTurn && !current.prompt.trim() ? ' is-empty' : ''}" type="submit" id="send-button" aria-label="Send" title="Send"${disabled(current.submissionSending || context.hasUploadingComposerAttachments())}>${icon('arrowUp', { className: 'button-icon' })}<span class="visually-hidden">Send</span></button></div>`;
+      const send = `<button class="primary icon-button compact-send${!current.pendingTurn && !current.prompt.trim() ? ' is-empty' : ''}" type="submit" id="send-button" aria-label="Send" title="Send"${disabled(current.submissionSending || context.hasUploadingComposerAttachments())}>${icon('arrowUp', { className: 'button-icon' })}<span class="visually-hidden">Send</span></button>`;
+      if (!desktop) {
+        const settingsButton = includeNewSessionSettings && context.canConfigureNewSessionDraft() ? renderSettingsButton({ compact: true }) : '';
+        return `<div class="composer-trailing-controls${settingsButton ? ' has-new-session-settings' : ''}">${settingsButton}${stop}${send}</div>`;
+      }
+      return `<div class="composer-trailing-controls"><button class="ghost icon-button compact-refresh${Date.now() < refreshUntil ? ' is-spinning' : ''}" type="button" id="composer-refresh-button" aria-label="Refresh session" title="Refresh session">${icon('refresh', { className: 'button-icon' })}</button>${stop}${send}</div>`;
     }
 
-    function renderMessageEditor() {
+    function renderMessageEditor({ desktop = true } = {}) {
       const current = state();
-      return `<div class="message-editor-shell ${context.composerStateClassName()}"><textarea id="prompt-input" name="prompt" rows="1" placeholder="Message">${escapeHtml(current.prompt)}</textarea><div class="composer-toolbar">${renderLeadingControls()}${renderTrailingControls()}</div></div>`;
+      const textarea = `<textarea id="prompt-input" name="prompt" rows="1" placeholder="Message">${escapeHtml(current.prompt)}</textarea>`;
+      if (!desktop) return `<div class="message-editor-shell ${context.composerStateClassName()}">${textarea}</div>`;
+      return `<div class="message-editor-shell ${context.composerStateClassName()}">${textarea}<div class="composer-toolbar">${renderLeadingControls({ desktop: true })}${renderTrailingControls({ desktop: true })}</div></div>`;
     }
 
     function toggleSettings() {

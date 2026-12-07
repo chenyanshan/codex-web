@@ -2271,18 +2271,21 @@ function renderWorkDetailsDialog() {
 }
 
 function renderComposer(composerClassName, { desktop = false, centered = false } = {}) {
+  const desktopComposer = desktop || hasDesktopPointer();
   const centeredClassName = centered ? ' is-centered' : '';
   return `
       <div class="composer-wrap ${composerClassName}${centeredClassName}">
         <div style="display:contents">${state.composerExpanded || centered ? '' : renderComposerStatus()}</div>
-        <form class="composer bg-shared ring-theme ${composerClassName}${centeredClassName}" id="composer-form">
+        <form class="composer bg-shared ring-theme ${composerClassName}${centeredClassName}" id="composer-form" data-running="${state.pendingTurn && state.turnId ? 'true' : 'false'}" data-has-draft="${state.prompt.trim() ? 'true' : 'false'}">
           <div id="session-settings-slot" style="display:contents">${state.settingsOpen && !state.composerExpanded ? renderSettingsDrawer() : ''}</div>
           <div style="display:contents">${COMPOSER_UI.renderSettingsPopover()}</div>
           <div style="display:contents">${state.error && !state.composerExpanded ? `<div class="composer-error" role="alert">${escapeHtml(shorten(state.error, 96))}</div>` : ''}</div>
           <div style="display:contents">${renderAttachmentTray()}</div>
           <input class="visually-hidden" id="attachment-input" type="file" multiple aria-label="Upload files">
-          <div class="compact-composer-row">
-            ${COMPOSER_UI.renderMessageEditor()}
+          <div class="compact-composer-row${desktopComposer ? ' is-desktop' : ' is-mobile'}">
+            ${desktopComposer ? '' : COMPOSER_UI.renderLeadingControls({ desktop: false })}
+            ${COMPOSER_UI.renderMessageEditor({ desktop: desktopComposer })}
+            ${desktopComposer ? '' : COMPOSER_UI.renderTrailingControls({ desktop: false, includeNewSessionSettings: true })}
           </div>
         </form>
       </div>
@@ -4281,7 +4284,9 @@ function bindGlobalEvents() {
     });
     listenRendered(promptInput, 'input', (event) => {
       state.prompt = event.target.value;
-      document.querySelector('#send-button')?.classList.toggle('is-empty', !state.pendingTurn && !state.prompt.trim());
+      const hasDraft = Boolean(state.prompt.trim());
+      document.querySelector('#composer-form')?.setAttribute?.('data-has-draft', String(hasDraft));
+      document.querySelector('#send-button')?.classList.toggle('is-empty', !state.pendingTurn && !hasDraft);
       schedulePromptDraftSave();
       syncPromptInputLayout(event.target);
     });
@@ -4760,9 +4765,14 @@ function scheduleChatDynamicUiRefresh(entryId = '', timelineChanged = true) {
 
 function syncComposerStatusDisplay() {
   syncFeedback(document.querySelector('.runtime-feedback'));
+  const running = Boolean(state.pendingTurn && state.turnId);
+  const hasDraft = Boolean(state.prompt.trim());
   const stop = document.querySelector('#visible-stop-button');
-  if (stop) stop.hidden = !state.pendingTurn || !state.turnId;
-  document.querySelector('#send-button')?.classList?.toggle?.('is-empty', !state.pendingTurn && !state.prompt.trim());
+  if (stop) stop.hidden = !running;
+  const form = document.querySelector('#composer-form');
+  form?.setAttribute?.('data-running', String(running));
+  form?.setAttribute?.('data-has-draft', String(hasDraft));
+  document.querySelector('#send-button')?.classList?.toggle?.('is-empty', !state.pendingTurn && !hasDraft);
   if (pendingTurnStops.size) syncStopTurnButtons();
   const composerWrap = document.querySelector('.composer-wrap');
   if (!composerWrap) {

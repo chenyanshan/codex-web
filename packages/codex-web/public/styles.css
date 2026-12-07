@@ -4332,7 +4332,21 @@ pre.command {
 .admin-editor-error, .admin-resource-error { color: var(--danger); font-size: 13px; overflow-wrap: anywhere; }
 
 /* Shared composer controls retain theme surfaces in both session layouts. */
-.composer .compact-composer-row { display: block; padding: 0; }
+.composer .compact-composer-row.is-desktop { display: block; padding: 0; }
+.composer .compact-composer-row.is-mobile {
+  display: grid; grid-template-columns: 44px minmax(0, 1fr) auto;
+  align-items: stretch; gap: 4px; padding: 4px 5px;
+}
+.composer.is-expanded .compact-composer-row.is-mobile { display: block; padding: 0; }
+.composer .compact-composer-row.is-mobile > .composer-leading-controls { display: grid; grid-auto-rows: 44px; align-self: end; gap: 2px; }
+.composer .compact-composer-row.is-mobile > .composer-trailing-controls { display: flex; align-items: center; align-self: end; gap: 4px; }
+.composer .compact-composer-row.is-mobile .composer-stop-button {
+  width: 44px; min-width: 44px; height: 44px; min-height: 44px; padding: 0; border-radius: 50%;
+}
+.composer .compact-composer-row.is-mobile .composer-stop-button > span {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+}
+.composer[data-running="true"][data-has-draft="false"] .compact-composer-row.is-mobile .compact-send { display: none; }
 .composer .composer-toolbar { gap: 6px; padding: 6px 8px 8px; }
 .composer .composer-leading-controls { min-width: 0; flex: 1 1 auto; }
 .composer .composer-trailing-controls { gap: 5px; }
@@ -4349,8 +4363,30 @@ pre.command {
   width: 38px; min-width: 38px; height: 38px; min-height: 38px; border-radius: 50%; flex-shrink: 0;
 }
 .composer .attach-button, .composer .compact-refresh {
-  background: color-mix(in srgb, var(--panel) 48%, transparent); color: var(--text-user);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--panel) 70%, transparent), 0 2px 4px color-mix(in srgb, var(--overlay) 6%, transparent);
+  border: 0; background: transparent; box-shadow: none;
+  color: color-mix(in srgb, var(--text-user) 76%, transparent);
+  transition: background-color 140ms ease, color 140ms ease, transform 120ms ease;
+}
+.composer .attach-button:hover:not(:disabled),
+.composer .compact-refresh:hover:not(:disabled),
+.composer .attach-button:focus-visible,
+.composer .compact-refresh:focus-visible {
+  background: color-mix(in srgb, var(--panel) 44%, transparent);
+  color: var(--text-user);
+}
+.mobile-new-session-button {
+  border: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--overlay) 8%, transparent);
+  transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
+}
+.mobile-new-session-button:hover,
+.mobile-new-session-button:focus-visible {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: var(--panel);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--overlay) 12%, transparent);
 }
 .composer .compact-send { background: var(--accent); color: var(--on-accent); box-shadow: inset 0 1px 0 #ffffff40, 0 4px 12px color-mix(in srgb, var(--accent) 25%, transparent); }
 .composer .compact-send.is-empty { opacity: .55; box-shadow: none; }
@@ -4364,22 +4400,24 @@ pre.command {
 .compact-refresh.is-spinning .button-icon { animation: composer-refresh-spin .55s ease-out; }
 @keyframes composer-refresh-spin { to { transform: rotate(360deg); } }
 .composer-status:not(.console-composer-status) {
-  width: fit-content; max-width: calc(100% - 20px); min-height: 36px; padding: 0 12px;
-  gap: 7px; border: 1px solid color-mix(in srgb, var(--border) 75%, transparent); border-radius: 24px;
-  background: color-mix(in srgb, var(--panel) 88%, transparent); backdrop-filter: blur(20px);
-  box-shadow: 0 3px 12px color-mix(in srgb, var(--overlay) 10%, transparent);
+  width: min(100%, 720px); margin: 0 auto 6px; padding: 0 14px; min-height: 20px;
+  justify-content: flex-start; gap: 6px; border: 0; border-radius: 0;
+  background: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: none;
 }
-.composer-status:not(.console-composer-status)::before { flex: 0 0 6px; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.desktop-chat-pane .composer-status:not(.console-composer-status) { width: min(100%, 860px); }
+.composer-status:not(.console-composer-status)::before,
 .composer-status:not(.console-composer-status)::after { display: none; }
-.composer-status:is([data-tone="work"], [data-tone="warn"], [data-tone="danger"]) { border-color: color-mix(in srgb, currentColor 24%, transparent); }
+.composer-status:not(.console-composer-status):is([data-tone="work"], [data-tone="warn"], [data-tone="danger"])::before {
+  display: inline-block; flex: 0 0 6px; width: 6px; height: 6px; border-radius: 50%; background: currentColor;
+}
+.composer-status:not(.console-composer-status) .composer-status-action { min-height: 24px; min-width: 0; padding: 0; }
 .settings-drawer { border: 1px solid color-mix(in srgb, var(--border) 75%, transparent); background: color-mix(in srgb, var(--panel) 92%, transparent); border-radius: 22px; padding: 16px; gap: 14px; }
 @media (hover: none), (pointer: coarse) {
   .composer .attach-button, .composer .compact-refresh, .composer .compact-send { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
   .composer-model-pill, .composer-stop-button { min-height: 44px; }
-  .composer .composer-toolbar { gap: 4px; padding-inline: 6px; flex-wrap: wrap; }
-  .composer .composer-leading-controls { gap: 2px; }
-  .composer .composer-trailing-controls { gap: 3px; }
-  .composer-stop-button { padding-inline: 7px; }
+  .composer .compact-composer-row.is-mobile .composer-trailing-controls.has-new-session-settings { display: grid; grid-auto-rows: 44px; gap: 2px; }
+  .composer-status:not(.console-composer-status) { margin-bottom: 4px; padding: 0 12px; }
+  .composer-status:not(.console-composer-status) .composer-status-action { min-height: 32px; padding: 4px 0; }
 }
 @media (prefers-reduced-motion: reduce) { .compact-refresh.is-spinning .button-icon { animation: none; } }
 

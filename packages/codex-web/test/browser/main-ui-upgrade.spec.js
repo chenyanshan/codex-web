@@ -55,7 +55,7 @@ test('running uploads steer with files; slash commands and rejected steer preser
   await expect(page.locator('#timeline')).toContainText('Read these notes');
 });
 
-test('composer picker persists selections, reports errors, and the full session drawer remains intact', async ({ page }) => {
+test('composer picker persists selections, reports errors, and the full session drawer remains intact', async ({ page }, info) => {
   let offline = true;
   const writes = [];
   await page.route('**/api/sessions/session_browser_fixture/settings', route => {
@@ -65,44 +65,67 @@ test('composer picker persists selections, reports errors, and the full session 
       session: { id: 'session_browser_fixture', cwd: '/Users/test/yanshan_quant', settings },
     } });
   });
-  const pill = page.locator('#composer-model-button');
-  await pill.click();
-  const picker = page.getByRole('dialog', { name: 'Model and thinking effort', exact: true });
-  await expect(picker).toBeVisible();
-  await expect(page.locator('#composer-model-select')).toBeFocused();
-  const efforts = await page.locator('#composer-reasoning-select option').evaluateAll(nodes => nodes.map(node => node.value).filter(Boolean));
-  const effort = efforts.find(value => value !== 'ultra');
-  expect(effort).toBeTruthy();
-  await page.locator('#composer-reasoning-select').selectOption(effort);
-  await expect(picker).toContainText('Settings were not saved. Retry.');
-  offline = false;
-  await picker.getByRole('button', { name: 'Retry', exact: true }).click();
-  await expect(picker).toContainText('Settings saved');
-  expect(writes.at(-1).reasoningEffort).toBe(effort);
-  await page.keyboard.press('Escape');
-  await expect(picker).toHaveCount(0);
-  await expect(pill).toBeFocused();
+  const isDesktop = info.project.name.startsWith('desktop');
+  let effort = '';
+  if (isDesktop) {
+    const pill = page.locator('#composer-model-button');
+    await pill.click();
+    const picker = page.getByRole('dialog', { name: 'Model and thinking effort', exact: true });
+    await expect(picker).toBeVisible();
+    await expect(page.locator('#composer-model-select')).toBeFocused();
+    const efforts = await page.locator('#composer-reasoning-select option').evaluateAll(nodes => nodes.map(node => node.value).filter(Boolean));
+    effort = efforts.find(value => value !== 'ultra');
+    expect(effort).toBeTruthy();
+    await page.locator('#composer-reasoning-select').selectOption(effort);
+    await expect(picker).toContainText('Settings were not saved. Retry.');
+    offline = false;
+    await picker.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(picker).toContainText('Settings saved');
+    expect(writes.at(-1).reasoningEffort).toBe(effort);
+    await page.keyboard.press('Escape');
+    await expect(picker).toHaveCount(0);
+    await expect(pill).toBeFocused();
+  }
   await page.locator('#settings-toggle').click();
   const drawer = page.locator('.settings-drawer');
   await expect(drawer).toBeVisible();
   for (const id of ['share-session-button', 'refresh-session-button', 'rename-session-button', 'stop-button', 'model-select', 'reasoning-select']) await expect(drawer.locator(`#${id}`)).toBeVisible();
   for (const attr of ['data-session-favorite-id', 'data-session-archive-request-id', 'data-mode="default"', 'data-mode="plan"', 'data-permission-preset="read-only"', 'data-permission-preset="default"', 'data-permission-preset="full-access"']) await expect(drawer.locator(`[${attr}]`)).toBeVisible();
-  await expect(drawer.locator('#reasoning-select')).toHaveValue(effort);
+  if (isDesktop) {
+    await expect(drawer.locator('#reasoning-select')).toHaveValue(effort);
+  } else {
+    const efforts = await drawer.locator('#reasoning-select option').evaluateAll(nodes => nodes.map(node => node.value).filter(Boolean));
+    effort = efforts.find(value => value !== 'ultra');
+    await drawer.locator('#reasoning-select').selectOption(effort);
+    await expect(drawer).toContainText('Settings were not saved. Retry.');
+    offline = false;
+    await drawer.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(drawer).toContainText('Settings saved');
+    expect(writes.at(-1).reasoningEffort).toBe(effort);
+  }
 });
 
 test('five themes and console retain reachable composer controls and stable status nodes', async ({ page }, info) => {
+  const isDesktop = info.project.name.startsWith('desktop');
+  const expectedIds = isDesktop
+    ? ['attach-button', 'composer-refresh-button', 'visible-stop-button', 'send-button', 'composer-model-button']
+    : ['attach-button', 'visible-stop-button'];
   for (const layout of ['current', 'console']) for (const theme of ['default', 'fresh-light', 'terminal', 'dark-gold', 'oled-black']) {
     await page.evaluate(({ layout, theme }) => {
       const ui = globalThis.__upgrade;
       ui.setSessionLayout(layout); ui.applyTheme(theme); ui.render();
     }, { layout, theme });
-    for (const id of ['attach-button', 'composer-refresh-button', 'visible-stop-button', 'send-button', 'composer-model-button']) {
+    for (const id of expectedIds) {
       const control = page.locator(`#${id}`);
       await expect(control).toBeVisible();
       const box = await control.boundingBox();
       expect(box.x).toBeGreaterThanOrEqual(0);
       expect(box.x + box.width).toBeLessThanOrEqual((await page.viewportSize()).width + 1);
       if (info.project.name.startsWith('mobile')) expect(box.height).toBeGreaterThanOrEqual(44);
+    }
+    if (!isDesktop && layout === 'current') {
+      const composerHeight = (await page.locator('#composer-form').boundingBox()).height;
+      expect(composerHeight).toBeLessThanOrEqual(64);
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual((await page.viewportSize()).width);
   }

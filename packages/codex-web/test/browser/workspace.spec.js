@@ -508,7 +508,11 @@ test('workspace is usable without overflow and exposes work and status semantics
   await expect(workDialog).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Stop current turn' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Session menu' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
+  if (testInfo.project.name.startsWith('mobile-')) {
+    await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
+  } else {
+    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
+  }
   const promptInput = page.locator('#prompt-input');
   await expect(promptInput).toHaveCSS('font-weight', '400');
   await promptInput.focus();
@@ -532,21 +536,21 @@ test('workspace is usable without overflow and exposes work and status semantics
       page.getByRole('button', { name: 'Sessions' }),
       page.getByRole('button', { name: 'Session menu' }),
       page.getByRole('button', { name: 'Attach files' }),
-      page.getByRole('button', { name: 'Send' }),
+      page.getByRole('button', { name: 'Stop', exact: true }),
     ]) {
       await expectTouchTarget(locator);
     }
     const composerGeometry = await page.locator('#composer-form').evaluate((composer) => {
       const prompt = composer.querySelector('#prompt-input')?.getBoundingClientRect();
       const attach = composer.querySelector('#attach-button')?.getBoundingClientRect();
-      const send = composer.querySelector('#send-button')?.getBoundingClientRect();
+      const action = composer.querySelector('#visible-stop-button:not([hidden]), #send-button')?.getBoundingClientRect();
       return {
         height: composer.getBoundingClientRect().height,
         promptHeight: prompt?.height || 0,
-        bottomSpread: Math.abs((attach?.bottom || 0) - (send?.bottom || 0)),
+        bottomSpread: Math.abs((attach?.bottom || 0) - (action?.bottom || 0)),
       };
     });
-    expect(composerGeometry.height).toBeLessThanOrEqual(124);
+    expect(composerGeometry.height).toBeLessThanOrEqual(64);
     expect(composerGeometry.promptHeight).toBeGreaterThanOrEqual(44);
     expect(composerGeometry.bottomSpread).toBeLessThanOrEqual(2);
   }
@@ -734,7 +738,11 @@ test('narrow desktop browser keeps the web composer in the single-session layout
   await expect(page.locator('.composer-toolbar')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Attach files' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Refresh session' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
+  if (testInfo.project.name.startsWith('mobile-')) {
+    await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
+  } else {
+    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
+  }
   const promptBox = await page.locator('#prompt-input').boundingBox();
   expect(promptBox).not.toBeNull();
   expect(promptBox.height).toBeGreaterThanOrEqual(92);
@@ -789,8 +797,16 @@ test('new session stays focused and usable on phone and desktop', async ({ page 
   await expect(page.getByRole('heading', { name: 'AI 只是工具，其回答未必正确无误。' })).toBeVisible();
   await expect(centeredComposer).toBeVisible();
   await expect(page.locator('#timeline')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
-  await expect(page.locator('#composer-refresh-button')).toBeVisible();
+  if (testInfo.project.name.startsWith('mobile-')) {
+    await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
+  } else {
+    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
+  }
+  if (testInfo.project.name.startsWith('desktop')) {
+    await expect(page.locator('#composer-refresh-button')).toBeVisible();
+  } else {
+    await expect(page.locator('#composer-refresh-button')).toHaveCount(0);
+  }
   const newSessionSettingsButton = page.locator('#new-session-settings-button');
   await expect(newSessionSettingsButton).toBeVisible();
   const compactControlLayout = await page.locator('#composer-form').evaluate((composer) => {
@@ -805,7 +821,7 @@ test('new session stays focused and usable on phone and desktop', async ({ page 
     };
   });
   expect(compactControlLayout.promptHeight).toBeGreaterThanOrEqual(92);
-  expect(compactControlLayout.settingsAboveSend).toBe(false);
+  expect(compactControlLayout.settingsAboveSend).toBe(!testInfo.project.name.startsWith('desktop'));
   expect(compactControlLayout.sendAlignedWithUpload).toBe(true);
   await newSessionSettingsButton.click();
   const newSessionSettings = page.locator('.new-session-settings-popover');
@@ -1447,7 +1463,11 @@ test('console session layout keeps Codex controls usable in a compact transcript
   if (testInfo.project.name === 'mobile-portrait') {
     await expect(page.getByRole('button', { name: 'Allow once', exact: true })).toBeVisible();
   }
-  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
+  if (testInfo.project.name.startsWith('mobile-')) {
+    await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
+  } else {
+    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
+  }
 
   const prompt = page.locator('#prompt-input');
   await prompt.fill('Queue this from the console session layout');
