@@ -74,3 +74,12 @@ test('explicitly truncated details retain bounds and suppress approval without s
   assert.equal(ui.sanitizeSummary(item(['accept']).summary, (value: any) => ({ ...value })).detailsIncomplete, undefined);
   assert.equal(ui.sanitizeSummary({ ...summary, command: 'short' }, (value: any) => ({ ...value })).detailsIncomplete, true);
 });
+
+test('review formatting reuses serialized immutable fields and renders an open review when requested', () => {
+  let calls = 0;
+  const permissions: any = ['/workspace']; permissions.toJSON = () => { calls++; return ['/workspace']; };
+  const approval = { ...item(['accept'], { fileReadPermissions: permissions }), resolved: true };
+  for (let i = 0; i < 20; i++) assert.match(ui.render(approval, { ...helpers, reviewOpen: true }), /class="approval-review" open/);
+  assert.equal(calls, 1);
+  assert.match(ui.render(item(['decline']), helpers), /class="danger" data-approval-action="deny"/);
+});

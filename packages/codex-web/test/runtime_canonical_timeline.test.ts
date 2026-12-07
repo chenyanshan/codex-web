@@ -144,3 +144,44 @@ for (const text of ['/help', '/goal', '/goal build the app']) {
     } finally { await runtime.stop(); }
   });
 }
+
+test('runtime streams monotonic versions while SQLite waits for snapshot, terminal or stop', async () => {
+  const runtime = new CodexWebRuntime({ codexBin: 'codex', defaultCwd: '/tmp', client: {} as any });
+  const internal = runtime as any, store = internal.canonicalTimeline;
+  internal.rememberTurnThread('turn', 'session');
+  let writes = 0;
+  const persist = store.persist.bind(store);
+  store.persist = (...args: any[]) => { writes++; return persist(...args); };
+  const delta = (text: string) => internal.append('turn', { id: text, type: 'assistant.delta', turnId: 'turn', itemId: 'answer', phase: 'final_answer', eventType: 'delta', text, delta: text.slice(-1) });
+  try {
+    for (let i = 1; i <= 1000; i++) delta('x'.repeat(i));
+    assert.equal(writes, 1);
+    const events = runtime.getTurnEvents('turn');
+    assert.ok(events.every((entry, i) => !i || entry.event.timeline!.version > events[i - 1].event.timeline!.version));
+    assert.equal((runtime.getTurnEventSnapshot('turn')[0].event as any).text.length, 1000);
+    assert.equal(writes, 2);
+    delta('final tail');
+    internal.append('turn', { id: 'done', type: 'turn.completed', turnId: 'turn', status: 'completed' });
+    assert.equal(store.list('session')[0].text, 'final tail');
+    assert.equal(store.pending.size, 0);
+  } finally { await runtime.stop(); }
+});
+test('activity bursts retain the latest revision and emit health changes immediately; terminal turns stay quiet', async () => {
+  const runtime = new CodexWebRuntime({ codexBin: 'codex', defaultCwd: '/tmp', client: {} as any });
+  const internal = runtime as any;
+  const activity: any = { threadId: 's', turnId: 't', revision: 1, observedAt: 1, lastProgressAt: 1, health: { status: 'working' }, observation: 'connected', compaction: 'idle', plan: null, tools: [], agents: [], tokenUsage: null, diff: { available: false } };
+  try {
+    for (let i = 1; i <= 1000; i++) internal.onTurnActivity({ ...activity, revision: i });
+    assert.equal(runtime.getTurnEvents('t').length, 1);
+    internal.onTurnActivity({ ...activity, revision: 1001, health: { status: 'retrying' } });
+    assert.equal(runtime.getTurnEvents('t').length, 2);
+    internal.onTurnActivity({ ...activity, revision: 1002, health: { status: 'retrying' } });
+    await new Promise(resolve => setTimeout(resolve, 280));
+    assert.equal((runtime.getTurnEvents('t').at(-1)!.event as any).activity.revision, 1002);
+    internal.append('t', { id: 'done', type: 'turn.completed', turnId: 't', status: 'completed' });
+    const count = runtime.getTurnEvents('t').length;
+    internal.onTurnActivity({ ...activity, revision: 1003 });
+    assert.equal(runtime.getTurnEvents('t').length, count);
+    assert.equal(internal.activityEmissions.size, 0);
+  } finally { await runtime.stop(); }
+});

@@ -8,8 +8,8 @@
     const keys = Array.isArray(summary.availableDecisionKeys) ? summary.availableDecisionKeys : [];
     const actions = [];
     if (!summary.detailsIncomplete && (!keys.length || keys.includes('accept'))) actions.push({ action: 'accept', label: 'Allow once', tone: 'primary' });
-    if (keys.includes('decline')) actions.push({ action: 'deny', label: 'Deny', tone: 'ghost' });
-    else if (keys.includes('cancel')) actions.push({ action: 'deny', label: 'Cancel turn', tone: 'ghost' });
+    if (keys.includes('decline')) actions.push({ action: 'deny', label: 'Deny', tone: 'danger' });
+    else if (keys.includes('cancel')) actions.push({ action: 'deny', label: 'Cancel turn', tone: 'danger' });
     if (summary.detailsIncomplete) return actions;
     if (item.approvalKind === 'command' && keys.includes('acceptWithExecpolicyAmendment') && summary.execPolicyAmendment?.length) {
       actions.push({ action: 'accept-for-session', label: 'Allow with command rule', scope: 'rule', tone: 'ghost' });
@@ -33,7 +33,14 @@
     return result;
   }
 
-  function render(item, { t, escapeHtml: e, escapeAttribute: a, phase, checking = false, checkFeedback = '', capacityReached = false }) {
+  const reviewCache = new WeakMap();
+  function reviewValue(value) {
+    if (typeof value === 'string') return value;
+    if (!value || typeof value !== 'object') return JSON.stringify(value, null, 2);
+    if (!reviewCache.has(value)) reviewCache.set(value, JSON.stringify(value, null, 2));
+    return reviewCache.get(value);
+  }
+  function render(item, { t, escapeHtml: e, escapeAttribute: a, phase, checking = false, checkFeedback = '', capacityReached = false, reviewOpen = false }) {
     const summary = item.summary || {};
     const status = item.expired || phase === 'expired' ? 'expired' : item.resolved || phase === 'confirmed' ? 'resolved'
       : phase === 'sending' ? 'sending' : item.decisionUncertain || phase === 'uncertain' ? 'uncertain' : capacityReached ? 'capacity' : 'pending';
@@ -41,10 +48,10 @@
     const labels = { expired: 'Approval no longer available', resolved: decisionLabel, sending: 'Sending approval…', uncertain: 'Delivery unconfirmed', capacity: 'Too many approval decisions are awaiting confirmation.', pending: 'Waiting for your decision' };
     const title = { command: 'Run a command', file_change: 'Change files', permissions: 'Grant permissions' }[item.approvalKind] || 'Approval requested';
     const button = action => `<button type="button" class="${action.tone}" data-approval-action="${a(action.action)}" data-approval-id="${a(item.approvalId)}" ${status !== 'pending' ? 'disabled' : ''}>${e(t(action.label))}</button>`;
-    const code = (label, value) => value ? `<div class="approval-operation"><span class="approval-field-label">${e(t(label))}</span><pre tabindex="0" aria-label="${a(t(label))}" data-i18n-skip><code>${e(typeof value === 'string' ? value : JSON.stringify(value, null, 2))}</code></pre></div>` : '';
+    const code = (label, value) => value ? `<div class="approval-operation"><span class="approval-field-label">${e(t(label))}</span><pre tabindex="0" aria-label="${a(t(label))}" data-i18n-skip><code>${e(reviewValue(value))}</code></pre></div>` : '';
     const field = (label, value) => value ? `<div class="approval-field"><span class="approval-field-label">${e(t(label))}</span><span data-i18n-skip>${e(value)}</span></div>` : '';
     const body = `${summary.reason ? `<p class="approval-reason" data-i18n-skip>${e(summary.reason)}</p>` : ''}
-      ${code('Command', summary.command)}
+      ${code('Command', summary.command)}${summary.command ? `<button class="ghost compact-button approval-copy" type="button" data-copy-approval="${a(item.approvalId)}">${e(t('Copy'))}</button>` : ''}
       ${field('Working directory', summary.cwd)}
       ${field('Access root', summary.grantRoot)}
       ${summary.networkPermission != null ? field('Network access', t(summary.networkPermission ? 'Requested' : 'Not requested')) : ''}
@@ -58,7 +65,7 @@
     const feedback = canCheck && checkFeedback ? e(t(checkFeedback)) : '';
     return `<article class="approval-card is-${status}" data-approval-card="${a(item.approvalId)}" aria-busy="${status === 'sending' || canCheck && checking}">
       <header class="approval-heading"><h3>${e(t(title))}</h3><span class="approval-state"${feedback ? '' : ' role="status"'} tabindex="-1">${e(t(labels[status]))}</span></header>
-      ${closed ? `<details class="approval-review"><summary>${e(t('Review request'))}</summary>${body}${code('Command rule', summary.execPolicyAmendment?.length ? summary.execPolicyAmendment : null)}</details>` : body}
+      ${closed ? `<details class="approval-review"${reviewOpen ? ' open' : ''}><summary>${e(t('Review request'))}</summary>${body}${code('Command rule', summary.execPolicyAmendment?.length ? summary.execPolicyAmendment : null)}</details>` : body}
       ${canCheck ? `<div class="approval-feedback"><p${feedback ? ' role="status"' : ' hidden'}>${feedback}</p><button class="ghost" type="button" data-check-approval="${a(item.approvalId)}"${checking ? ' aria-disabled="true"' : ''}>${e(t(checking ? 'Checking approval status…' : 'Check approval status'))}</button></div>` : ''}
       ${summary.detailsIncomplete ? `<p class="approval-feedback">${e(t('Request details exceed the display limit. Approval is unavailable here.'))}</p>` : ''}
       ${!closed ? `<div class="approval-actions">${actions.filter(action => !action.scope).map(button).join('')}</div>
@@ -80,9 +87,18 @@
       const decision = approvalDecisions.get(key);
       const check = approvalStatusCheck?.key === key && approvalStatusCheck.owner === recoveryOwnerKey() ? approvalStatusCheck : null;
       return render(item, { t, escapeHtml, escapeAttribute,
-        phase: decision?.phase, checking: check?.pending, checkFeedback: check?.feedback, capacityReached: approvalDecisions.size >= MAX_APPROVAL_DECISIONS });
+        reviewOpen: typeof CSS !== 'undefined' && document.querySelector(`[data-approval-card="${CSS.escape(item.approvalId)}"] .approval-review`)?.open,
+        phase: decision?.phase, checking: check?.pending, checkFeedback: check?.feedback, capacityReached: [...approvalDecisions.values()].filter(decision => !['confirmed', 'expired'].includes(decision.phase)).length >= MAX_APPROVAL_DECISIONS });
     }
 
+    function evictResolved() {
+      if (approvalDecisions.size < MAX_APPROVAL_DECISIONS) return;
+      for (const [key, decision] of approvalDecisions) {
+        if (decision.phase === 'confirmed' || decision.phase === 'expired') {
+          decision.controller.abort(); approvalDecisions.delete(key);
+        }
+      }
+    }
     function clearApprovalDecisions() {
       for (const decision of approvalDecisions.values()) decision.controller.abort();
       approvalDecisions.clear();
@@ -186,6 +202,7 @@
       if (!approvalId || !action || !item?.turnId || item.resolved || item.decisionUncertain || !state.authSession
         || isCachedAuthPrincipalPending() || isReadOnlySession(state.currentSession)) return;
       const key = approvalDecisionKey(item);
+      evictResolved();
       if (approvalDecisions.has(key) || approvalDecisions.size >= MAX_APPROVAL_DECISIONS) return;
       if (!actionsFor(item).some((option) => option.action === action)) return;
       const ownsVisibleApproval = () => generation === getGeneration() && state.sessionId === sessionId

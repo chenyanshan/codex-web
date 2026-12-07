@@ -1,10 +1,19 @@
 (function install(globalScope) {
   const completed = status => ['completed', 'complete', 'succeeded', 'success', 'finished'].includes(String(status || '').toLowerCase());
   function createController({ storage, owner, onRead = null }) {
-    let storageKey = '', markers = {};
+    let storageKey = '', markers = {}, dirty = false, scheduled = false;
+    function flush() {
+      if (!dirty) return;
+      dirty = false;
+      if (Object.keys(markers).length > 2000) markers = Object.fromEntries(Object.entries(markers).slice(-2000));
+      try { storage.setItem(storageKey, JSON.stringify(markers)); } catch {}
+    }
+    globalScope.addEventListener?.('pagehide', flush);
+    globalScope.addEventListener?.('visibilitychange', flush);
     function load() {
       const key = `codexWebSessionRead:${owner()}`;
       if (key === storageKey) return;
+      flush();
       storageKey = key;
       try {
         const saved = JSON.parse(storage.getItem(key) || '{}');
@@ -12,8 +21,11 @@
       } catch { markers = {}; }
     }
     function save() {
-      markers = Object.fromEntries(Object.entries(markers).slice(-2000));
-      try { storage.setItem(storageKey, JSON.stringify(markers)); } catch {}
+      dirty = true;
+      if (typeof globalScope.queueMicrotask !== 'function') { flush(); return; }
+      if (scheduled) return;
+      scheduled = true;
+      globalScope.queueMicrotask(() => { scheduled = false; flush(); });
     }
     function latestTurn(session) {
       load();
@@ -77,7 +89,7 @@
       notifyRead(session, result);
       return true;
     }
-    return { unread, markRead, latestTurn };
+    return { unread, markRead, latestTurn, flush };
   }
   globalScope.CodexWebSessionAttention = { createController };
 })(globalThis);

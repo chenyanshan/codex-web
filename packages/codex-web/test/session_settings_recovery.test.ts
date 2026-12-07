@@ -5,7 +5,8 @@ import vm from 'node:vm';
 
 async function harness() {
   const source = await readFile(new URL('../public/settings-ui.js', import.meta.url), 'utf8');
-  const sandbox = { document: { querySelector: () => ({}) } };
+  const timers = new Map<number, () => void>(); let nextTimer = 0;
+  const sandbox = { document: { querySelector: () => ({}) }, setTimeout(fn: () => void, ms: number) { assert.equal(ms, 3000); timers.set(++nextTimer, fn); return nextTimer; }, clearTimeout(id: number) { timers.delete(id); } };
   vm.runInNewContext(source, sandbox);
   let active = { identity: 0, owner: '0:a:1', sessionId: 'a' };
   const requests: any[] = [], saved: any[] = [];
@@ -19,7 +20,7 @@ async function harness() {
     listen: (_node: unknown, _type: string, handler: () => void) => { retry = handler; },
     onAuthError: () => { authErrors++; }, onMissing: () => { missing++; return false; },
   });
-  return { saver, requests, saved, navigate: (value: typeof active) => { active = value; },
+  return { saver, requests, saved, expire: () => { for (const fn of timers.values()) fn(); timers.clear(); }, navigate: (value: typeof active) => { active = value; },
     counts: () => ({ authErrors, missing }), retry: () => { saver.bind(); retry?.(); } };
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -107,4 +108,13 @@ test('leave-return queued edits do not transfer an older request failure to the 
   h.requests[1].resolve({ session: { id: 'a', settings: { model: 'new-navigation' } } });
   await tick();
   assert.match(h.saver.renderFeedback(), /Settings saved/u);
+});
+
+test('saved feedback expires after three seconds without clearing a later save or failure', async () => {
+  const h = await harness();
+  const saved = h.saver.save({ model: 'one' }); h.requests[0].resolve({ session: { id: 'a' } }); await saved;
+  assert.match(h.saver.renderFeedback(), /Settings saved/); h.expire(); assert.equal(h.saver.renderFeedback(), '');
+  const next = h.saver.save({ model: 'two' }); h.requests[1].resolve({ session: { id: 'a' } }); await next;
+  const failed = h.saver.save({ model: 'three' }); h.requests[2].reject(Error('failed')); await failed;
+  h.expire(); assert.match(h.saver.renderFeedback(), /Settings were not saved/);
 });

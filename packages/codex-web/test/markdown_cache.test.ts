@@ -6,7 +6,10 @@ import vm from 'node:vm';
 async function harness(render = (text: string, options: { documentMode: boolean }) => `${options.documentMode}:${text}`) {
   const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
   const context = vm.createContext({ shared: false, calls: 0, render });
+  const budgetStart = source.indexOf('function exceedsMessageRenderBudget(');
   vm.runInContext(`${source.slice(source.indexOf('const markdownResultCache ='), source.indexOf('let promptDraftPersistTimer ='))}
+    ${source.match(/^const MESSAGE_RENDER_LIMIT = .*;$/mu)?.[0]}
+    ${source.slice(budgetStart, source.indexOf('\nfunction ', budgetStart + 1))}
     const isShareContext = () => shared;
     const MARKDOWN_RENDERER = { renderMarkdown: (...args) => { calls++; return render(...args); } };
     ${source.slice(source.indexOf('function renderMarkdown('), source.indexOf('function canRenderSessionFileLink('))}
@@ -59,4 +62,17 @@ test('oversized input or output remains complete without being retained in the c
   assert.equal(h.draw('small input'), expanded);
   assert.equal(h.stats().bytes, 0);
   assert.equal(h.stats().count, 0);
+});
+
+test('cache hits refresh recency and oversized element trees are not retained', async () => {
+  const h = await harness();
+  for (let index = 0; index < 100; index++) h.draw(`entry ${index}`);
+  h.draw('entry 0'); h.draw('entry 100');
+  const before = h.calls;
+  h.draw('entry 0'); assert.equal(h.calls, before);
+  h.draw('entry 1'); assert.equal(h.calls, before + 1, 'evict the least recently used record');
+  const html = '<p>output</p>'.repeat(1025);
+  const expanded = await harness(() => html);
+  assert.equal(expanded.draw('x'.repeat(200)), html);
+  assert.equal(expanded.stats().count, 0);
 });

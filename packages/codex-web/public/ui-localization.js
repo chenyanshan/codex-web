@@ -1,5 +1,8 @@
 // Focused presentation boundary; all application capabilities are explicit.
 (function install(globalScope) {
+  const voidTags = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
+  const skipAttribute = /\sdata-i18n-skip(?:\s|=|>|\/)/iu;
+  const attributePatterns = new Map();
   function createRenderer(context) {
     const { state, UI_TRANSLATIONS, normalizeLanguage, DEFAULT_LANGUAGE, escapeAttribute, escapeHtml } = context;
     // Only the two supported locales and two fixed styles can enter this cache.
@@ -98,9 +101,13 @@ function restoreProtectedUiContentBlocks(html, protectedBlocks, tokenPrefix = '_
   let result = String(html || '');
   const pattern = new RegExp(`${tokenPrefix}(\\d+)__`, 'gu');
   for (let pass = 0; pass <= protectedBlocks.length; pass += 1) {
-    const next = result.replace(pattern, (token, index) => (
-      protectedBlocks[Number(index)] ?? token
-    ));
+    let nested = false;
+    const next = result.replace(pattern, (token, index) => {
+      const block = protectedBlocks[Number(index)];
+      if (block?.includes(tokenPrefix)) nested = true;
+      return block ?? token;
+    });
+    if (!nested) return next;
     if (next === result) {
       return result;
     }
@@ -129,7 +136,7 @@ function findProtectedUiContentRanges(html) {
   const ranges = [];
   const stack = [];
   const tagPattern = /<\/?([a-z][\w:-]*)\b[^>]*>/giu;
-  const voidTags = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
+  let protectedDepth = 0;
   let match;
   while ((match = tagPattern.exec(html))) {
     const tag = match[0];
@@ -137,11 +144,9 @@ function findProtectedUiContentRanges(html) {
     const closing = /^<\//u.test(tag);
     const selfClosing = /\/\s*>$/u.test(tag) || voidTags.has(tagName);
     if (!closing && !selfClosing) {
-      stack.push({
-        tagName,
-        start: match.index,
-        protect: hasHtmlAttribute(tag, 'data-i18n-skip') || isProtectedUiContentTag(tagName, tag),
-      });
+      const protect = !protectedDepth && (hasHtmlAttribute(tag, 'data-i18n-skip') || isProtectedUiContentTag(tagName, tag));
+      if (protect) protectedDepth++;
+      stack.push({ tagName, start: match.index, protect });
       continue;
     }
     if (!closing) {
@@ -153,6 +158,7 @@ function findProtectedUiContentRanges(html) {
       }
       const opening = stack.splice(index, 1)[0];
       if (opening.protect) {
+        protectedDepth--;
         ranges.push({ start: opening.start, end: tagPattern.lastIndex });
       }
       break;
@@ -186,8 +192,15 @@ function hasHtmlClass(tag, className) {
 }
 
 function hasHtmlAttribute(tag, attributeName) {
-  const escapedName = String(attributeName || '').replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-  return new RegExp(`\\s${escapedName}(?:\\s|=|>|/)`, 'iu').test(String(tag || ''));
+  if (attributeName === 'data-i18n-skip') return skipAttribute.test(String(tag || ''));
+  let pattern = attributePatterns.get(attributeName);
+  if (!pattern) {
+    const escapedName = String(attributeName || '').replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    pattern = new RegExp(`\\s${escapedName}(?:\\s|=|>|/)`, 'iu');
+    if (attributePatterns.size >= 16) attributePatterns.clear();
+    attributePatterns.set(attributeName, pattern);
+  }
+  return pattern.test(String(tag || ''));
 }
 
 function localizeElement(element) {

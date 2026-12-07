@@ -110,6 +110,11 @@ test('SSE slow-consumer reset retains events that arrive while the snapshot is b
       phase: 'final_answer',
     });
   }
+  // Adjacent deltas now coalesce; distinct items still exercise the overflow contract.
+  for (let index = 0; index < 65; index++) bus.append('turn_backpressure', {
+    id: `boundary_${index}`, type: 'assistant.delta', turnId: 'turn_backpressure',
+    itemId: `distinct_${index}`, text: '', delta: 'x', eventType: 'delta', phase: 'commentary',
+  });
   response.emit('drain');
   await response.slowResetBlocked;
 
@@ -224,4 +229,47 @@ test('SSE authorization deadline closes idle streams and prevents expired live d
   assert.equal(listeners, 0);
   bus.append('turn_expiry', { id: 'late', type: 'assistant.delta', turnId: 'turn_expiry', text: 'must not leak', phase: 'final_answer' } as any);
   assert.equal(response.chunks.join('').includes('must not leak'), false);
+});
+
+test('a blocked live consumer receives one combined delta without a slow-consumer reset', async () => {
+  const bus = new CodexWebEventBus({ epoch: 'coalesce' });
+  const response = new FakeSseResponse();
+  const request = Object.assign(new EventEmitter(), { socket: { destroy() {} } });
+  const runtime = { eventBus: bus, getTurnEvents: (id: string) => bus.list(id), subscribeToTurn: (id: string, listener: any) => bus.subscribe(id, listener) };
+  await streamTurnEvents({ request: request as any, response: response as any, runtime: runtime as any, turnId: 'coalesce', afterId: 0, registerSseCloser: () => () => {} });
+  try {
+    response.blockMessageThenSlowReset();
+    const append = (index: number) => bus.append('coalesce', { id: `delta-${index}`, type: 'assistant.delta', turnId: 'coalesce', itemId: 'answer', phase: 'final_answer', eventType: 'delta', text: '', delta: '😀' });
+    append(0); await response.messageBlocked;
+    let last;
+    for (let i = 1; i <= 1000; i++) last = append(i);
+    response.emit('drain');
+    await waitFor(() => response.chunks.some(chunk => chunk.includes(`id: ${last!.sequence}\n`)));
+    const frames = response.chunks.filter(chunk => chunk.includes('event: message')).map(chunk => JSON.parse(chunk.split('data: ')[1]));
+    assert.equal(frames.length, 2);
+    assert.equal(frames.map(frame => frame.delta).join(''), '😀'.repeat(1001));
+    assert.equal(frames[1].sequence, last!.sequence);
+    assert.equal(response.chunks.some(chunk => chunk.includes('slow_consumer')), false);
+  } finally { response.emit('close'); }
+});
+
+test('live arrivals during a backpressured initial replay also coalesce without dropping text', async () => {
+  let blocked!: () => void;
+  const ready = new Promise<void>(resolve => { blocked = resolve; });
+  class BlockControl extends FakeSseResponse {
+    write(chunk: string): boolean { const result = super.write(chunk); if (chunk.includes('event: control')) { blocked(); return false; } return result; }
+  }
+  const bus = new CodexWebEventBus({ epoch: 'pending' }), response = new BlockControl();
+  const request = Object.assign(new EventEmitter(), { socket: { destroy() {} } });
+  const runtime = { eventBus: bus, getTurnEvents: (id: string) => bus.list(id), subscribeToTurn: (id: string, listener: any) => bus.subscribe(id, listener) };
+  const stream = streamTurnEvents({ request: request as any, response: response as any, runtime: runtime as any, turnId: 'pending', afterId: 0, registerSseCloser: () => () => {} });
+  try {
+    await ready;
+    for (let i = 0; i < 1000; i++) bus.append('pending', { id: `pending-${i}`, type: 'assistant.delta', turnId: 'pending', itemId: 'answer', phase: 'final_answer', eventType: 'delta', text: '', delta: 'x' });
+    response.emit('drain'); await stream;
+    await waitFor(() => response.chunks.some(chunk => chunk.includes('id: 1000\n')));
+    const messages = response.chunks.filter(chunk => chunk.includes('event: message'));
+    assert.equal(messages.length, 1); assert.equal(JSON.parse(messages[0].split('data: ')[1]).delta, 'x'.repeat(1000));
+    assert.equal(response.chunks.some(chunk => chunk.includes('slow_consumer')), false);
+  } finally { response.emit('close'); }
 });

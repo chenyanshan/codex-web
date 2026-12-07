@@ -75,3 +75,34 @@ test('the end of an older DOM window never enables following the real latest mes
   assert.equal(state.following, false);
   assert.equal(controller.capture().shouldFollowLatest, false);
 });
+
+test('capture stops after three visible anchors and cached saved positions remain isolated', async () => {
+  const { controller, timeline } = await harness();
+  let measured = 0;
+  timeline.querySelectorAll = () => Array.from({ length: 1000 }, (_, index) => ({
+    getAttribute: () => `message_${index}`,
+    getBoundingClientRect: () => { measured++; return { top: index * 10, bottom: index * 10 + 10 }; },
+  }));
+  const snapshot = controller.capture();
+  assert.equal(measured, 3);
+  assert.equal(snapshot.anchors.length, 3);
+  controller.remember(snapshot); controller.flush();
+  const saved = controller.saved();
+  saved.anchors[0].id = 'mutated';
+  assert.equal(controller.saved().anchors[0].id, 'message_0');
+});
+
+test('restore matches the first node when duplicate data-timeline-id attributes appear', async () => {
+  const { controller, timeline } = await harness();
+  timeline.scrollTop = 300;
+  timeline.querySelectorAll = () => [
+    { getAttribute: () => 'dup_id', getBoundingClientRect: () => ({ top: 120, bottom: 200 }) },
+    { getAttribute: () => 'dup_id', getBoundingClientRect: () => ({ top: 9000, bottom: 9080 }) },
+  ];
+  const snapshot = controller.capture();
+  assert.equal(snapshot.anchors[0].id, 'dup_id');
+  assert.equal(snapshot.anchors[0].offset, 120);
+  timeline.scrollTop = 300;
+  controller.restore(snapshot);
+  assert.equal(timeline.scrollTop, 300);
+});

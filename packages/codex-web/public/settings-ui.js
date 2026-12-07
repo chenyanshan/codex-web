@@ -2,12 +2,17 @@
 (function install(scope) {
   function createSessionSettingsSaver(context) {
     const pending = new Map();
-    let feedback = null;
+    let feedback = null, feedbackTimer;
     const authenticated = input => input.identity === context.current().identity;
     const current = input => authenticated(input) && input.owner === context.current().owner;
     function show(input, phase) {
       if (!current(input)) return;
+      clearTimeout(feedbackTimer);
       feedback = { input, phase };
+      if (phase === 'saved') feedbackTimer = setTimeout(() => {
+        feedback = null;
+        if (current(input)) context.render();
+      }, 3000);
       context.render();
     }
     async function run(entry) {

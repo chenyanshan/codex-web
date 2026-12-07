@@ -135,3 +135,22 @@ test('date labels preserve native output and reuse at most four formatters acros
   for (let index = 0; index < 240; index++) ui.formatShortDateTime(1700000000000 + index);
   assert.equal(constructions, 4, 'distinct timestamps and locale switches reuse fixed style instances');
 });
+
+test('protected subtrees skip inner attribute checks and restoration stops after the last placeholder pass', () => {
+  const sandbox = vm.createContext({});
+  const ui = vm.runInContext(`${source}\nCodexWebLocalization.createRenderer({});`, sandbox);
+  vm.runInContext(`
+    globalThis.attributeChecks = 0; globalThis.replacements = 0;
+    const test = RegExp.prototype.test, replace = String.prototype.replace;
+    RegExp.prototype.test = function (text) { if (this.source.includes('data-i18n-skip')) attributeChecks++; return test.call(this, text); };
+    String.prototype.replace = function (...args) { replacements++; return replace.apply(this, args); };
+  `, sandbox);
+  const inner = '<div><span class="message-text">Settings</span><i>Settings</i></div>'.repeat(2000);
+  const html = `<section data-i18n-skip>${inner}</section>`;
+  const ranges = ui.findProtectedUiContentRanges(html);
+  assert.equal(ranges.length, 1);
+  assert.equal(ranges[0].end, html.length);
+  assert.equal(vm.runInContext('attributeChecks', sandbox), 1);
+  assert.equal(ui.restoreProtectedUiContentBlocks('__TEST_0__', [html], '__TEST_'), html);
+  assert.equal(vm.runInContext('replacements', sandbox), 1, 'a fully restored transcript must not be scanned again');
+});

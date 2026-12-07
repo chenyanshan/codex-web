@@ -1,4 +1,5 @@
 (function installWorkView(globalScope) {
+  let numberFormatter;
   const PAGE_SIZE = 20;
   const CONTENT_PAGE_UNITS = 8 * 1024;
   const TEXT_LINE_LOOKBACK = 96;
@@ -511,7 +512,7 @@ function workDetailsItemForTurn({ turnId, batches, approvals }) {
       const sourceTitle = source.title || source.approvalKind;
       const sameContent = previous?.summary === summary && previous.kind === kind && previous.sourceTitle === sourceTitle;
       if (sameContent) return previous.status === status ? previous : { ...previous, status };
-      const fileChanges = approval ? [] : workFileChanges(source);
+      const fileChanges = approval || kind === 'command' || kind === 'read' ? [] : workFileChanges(source);
       const firstPath = primitiveWorkText(fileChanges[0]?.path);
       const title = approval ? summary.command || summary.reason || source.approvalKind || 'Approval requested'
         : kind === 'command' || kind === 'read' ? primitiveWorkText(summary.command) || primitiveWorkText(source.title) || 'Command'
@@ -806,7 +807,7 @@ function workDetailsItemForTurn({ turnId, batches, approvals }) {
       if (activity.diff?.available && loadTurnDiff) parts.push(section('diff', t('Turn diff'), `<button type="button" class="ghost" data-work-load-diff>${escapeHtml(t('Load retained diff'))}</button>`));
       if (activity.tokenUsage) {
         const usage = activity.tokenUsage;
-        const metric = (label, count) => `<div><dt>${escapeHtml(t(label))}</dt><dd title="${escapeAttribute(Number.isFinite(count) ? count.toLocaleString('en-US') : '—')}">${formatTokenCount(count)}</dd></div>`;
+        const metric = (label, count) => `<div><dt>${escapeHtml(t(label))}</dt><dd title="${escapeAttribute(Number.isFinite(count) ? (numberFormatter ||= new Intl.NumberFormat('en-US')).format(count) : '—')}">${formatTokenCount(count)}</dd></div>`;
         parts.push(section('usage', t('Token usage'), `<dl class="work-token-metrics">${metric('Thread total', usage.total?.totalTokens)}${metric('Last response', usage.last?.totalTokens)}${metric('Context window limit', usage.modelContextWindow)}</dl>
           <dl class="work-token-breakdown">${metric('Input', usage.total?.inputTokens)}${metric('Output', usage.total?.outputTokens)}${metric('Cached input', usage.total?.cachedInputTokens)}</dl><p class="work-token-note">${escapeHtml(t('Usage is not current context occupancy.'))}</p>`));
       }
@@ -873,8 +874,27 @@ function workDetailsItemForTurn({ turnId, batches, approvals }) {
       patchChildren(target, template.content, keepDiff);
     }
 
-    function patchBody(node, detail) {
+    function patchBody(node, detail, previous = null) {
       const body = node.lastElementChild;
+      if (previous && previous.kind === detail.kind && previous.title === detail.title
+        && Object.keys({ ...previous.summary, ...detail.summary }).every(key =>
+          /^(output|stdout|stderr)(Delta)?$/u.test(key) || previous.summary[key] === detail.summary[key])) {
+        const updates = [];
+        let reusable = true;
+        for (const field of ['Output', 'Error']) {
+          const oldValue = workFieldValue(previous, field), value = workFieldValue(detail, field);
+          if (value === oldValue) continue;
+          const before = workPreview(oldValue), after = workPreview(value);
+          const pre = body.querySelector(`[data-work-field="${field}"] pre.work-output`);
+          if (!pre || !before.text || !after.text || before.clipped !== after.clipped
+            || active?.reader?.host?.contains(pre)) { reusable = false; break; }
+          updates.push([pre, after.text + (after.clipped ? '…' : '')]);
+        }
+        if (reusable) {
+          for (const [pre, text] of updates) if (pre.textContent !== text) pre.textContent = text;
+          return;
+        }
+      }
       body.dataset.hydrated = 'true';
       patchHtml(body, renderWorkDetailBody(detail));
     }
@@ -1231,7 +1251,7 @@ function workDetailsItemForTurn({ turnId, batches, approvals }) {
           const body = node.lastElementChild;
           if (body.dataset.hydrated && (languageChanged || old.summary !== detail.summary
             || old.kind !== detail.kind || old.title !== detail.title)) {
-            patchBody(node, detail);
+            patchBody(node, detail, languageChanged ? null : old);
           }
         }
         if (previous.nextElementSibling !== node) events.insertBefore(node, previous.nextElementSibling);
@@ -1351,6 +1371,7 @@ function workDetailsItemForTurn({ turnId, batches, approvals }) {
           } else {
             scope.diffRequest?.abort();
             scope.diffRequest = null;
+            scope.diffRecord = null;
             if (scope.reader && !scope.reader.eventKey) closeReader(scope, { restore: false });
             node.lastElementChild.replaceChildren();
           }

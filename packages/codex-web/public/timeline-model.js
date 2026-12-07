@@ -54,6 +54,39 @@
     const timelineCopies = new WeakMap();
     const workCopies = new WeakMap();
     const serializedCaches = new WeakMap();
+    const retainedWorkSizes = new WeakMap();
+
+function retainedWorkBytes(value) {
+  if (!value || typeof value !== 'object') return typeof value === 'string' ? value.length * 2 : 0;
+  if (retainedWorkSizes.has(value)) return retainedWorkSizes.get(value);
+  let bytes = 0;
+  for (const child of Object.values(value)) bytes += retainedWorkBytes(child);
+  retainedWorkSizes.set(value, bytes);
+  return bytes;
+}
+
+function pruneWorkMaps(batches, approvals, protectedTurns, terminalTurnIds) {
+  const eligible = value => value?.turnId && !protectedTurns.has(value.turnId)
+    && (terminalTurnIds.has(value.turnId) || value.resolved === true
+      || ['completed', 'failed', 'interrupted'].includes(value.status));
+  let bytes = 0;
+  for (const batch of batches.values()) bytes += retainedWorkBytes(batch);
+  let changed = false;
+  const removed = new Set();
+  for (const [id, batch] of batches) {
+    if (batches.size <= 120 && bytes <= 4 * 1024 * 1024) break;
+    if (!eligible(batch)) continue;
+    bytes -= retainedWorkBytes(batch);
+    batches.delete(id); removed.add(id); changed = true;
+  }
+  for (const [id, approval] of approvals) {
+    if (approvals.size <= 120) break;
+    if (approval.resolved !== true || !eligible(approval)) continue;
+    approvals.delete(id); changed = true;
+  }
+  return changed ? removed : null;
+}
+
 
 function takeTimelineCacheSnapshot(items, revision = 0) {
   const previous = timelineCopies.get(items);
@@ -119,20 +152,46 @@ function restoredHistoryFields(cached) {
 
 function serializeTimelineCache(cache, version) {
   const previous = serializedCaches.get(cache);
-  const memo = new Map();
-  // At most 1 MiB of estimated UTF-16 text, owned only by this cache Map.
+  const memo = new Map(), fragments = new Map(), usedFragments = new Map();
+  // One shared 512K-character budget (about 1 MiB UTF-16). Large entries
+  // retain individual immutable snapshot records instead of losing all reuse.
   let remainingCharacters = 512 * 1024;
+  const arrayJson = items => `[${(items || []).map(item => {
+    const cached = usedFragments.get(item) ?? previous?.fragments.get(item);
+    const json = cached ?? JSON.stringify(item);
+    if (item && typeof item === 'object') usedFragments.set(item, json);
+    return json;
+  }).join(',')}]`;
   const entries = [];
   for (const [sessionId, value] of cache) {
-    const cached = previous?.get(sessionId);
-    const json = cached && cached.value === value ? cached.json : JSON.stringify(serializeTimelineCacheEntry(sessionId, value));
+    const cached = previous?.memo.get(sessionId);
+    let json, bounds = cached?.bounds;
+    if (cached?.value === value) json = cached.json;
+    else {
+      const entry = serializeTimelineCacheEntry(sessionId, value);
+      const timeline = cached && cached.value.timeline === value.timeline
+        ? cached.json.slice(bounds[0], bounds[1]) : arrayJson(entry.timeline);
+      const history = cached && cached.value.history === value.history
+        ? cached.json.slice(bounds[2], bounds[3]) : arrayJson(entry.history);
+      const metadata = JSON.stringify(entry, function (key, value) {
+        return this === entry && (key === 'timeline' || key === 'history') ? undefined : value;
+      });
+      const prefix = `${metadata.slice(0, -1)},"timeline":`;
+      const historyStart = prefix.length + timeline.length + ',"history":'.length;
+      bounds = [prefix.length, prefix.length + timeline.length, historyStart, historyStart + history.length];
+      json = `${prefix}${timeline},"history":${history}}`;
+    }
     if (json.length <= remainingCharacters) {
-      memo.set(sessionId, { value, json });
+      memo.set(sessionId, { value, json, bounds });
       remainingCharacters -= json.length;
     }
     entries.push(json);
   }
-  serializedCaches.set(cache, memo);
+  for (const [item, json] of usedFragments) {
+    if (fragments.size >= 800 || json.length > remainingCharacters) continue;
+    fragments.set(item, json); remainingCharacters -= json.length;
+  }
+  serializedCaches.set(cache, { memo, fragments });
   return `{"version":${version},"entries":[${entries.join(',')}]}`;
 }
 
@@ -361,28 +420,25 @@ function canonicalizeStoredTimelineEntries(entries, session) {
       });
     }
   }
+  const queues = new Map();
+  candidates.forEach((candidate, index) => {
+    const key = `${candidate.role}\u0000${candidate.text}`;
+    if (!queues.has(key)) queues.set(key, { indexes: [], head: 0, forward: 0 });
+    queues.get(key).indexes.push(index);
+  });
   const used = new Set();
   let cursor = 0;
   return entries.map((entry) => {
     if (entry?.timeline?.id || entry?.kind !== 'message' || (entry.role !== 'user' && entry.role !== 'assistant')) {
       return entry;
     }
-    let candidateIndex = candidates.findIndex((candidate, index) => (
-      index >= cursor
-      && !used.has(index)
-      && candidate.role === entry.role
-      && candidate.text === entry.text
-    ));
-    if (candidateIndex < 0) {
-      candidateIndex = candidates.findIndex((candidate, index) => (
-        !used.has(index)
-        && candidate.role === entry.role
-        && candidate.text === entry.text
-      ));
-    }
-    if (candidateIndex < 0) {
-      return entry;
-    }
+    const queue = queues.get(`${entry.role}\u0000${entry.text}`);
+    if (!queue) return entry;
+    while (queue.forward < queue.indexes.length
+      && (queue.indexes[queue.forward] < cursor || used.has(queue.indexes[queue.forward]))) queue.forward++;
+    while (queue.head < queue.indexes.length && used.has(queue.indexes[queue.head])) queue.head++;
+    const candidateIndex = queue.indexes[queue.forward] ?? queue.indexes[queue.head];
+    if (candidateIndex == null) return entry;
     used.add(candidateIndex);
     cursor = Math.max(cursor, candidateIndex + 1);
     const candidate = candidates[candidateIndex];
@@ -606,7 +662,7 @@ function normalizeSessionTimelineItem(item) {
   };
 }
 
-    return { serializeTimelineCache, deserializeTimelineCacheEntry, takeTimelineCacheSnapshot, takeHistoryCacheSnapshot, takeWorkCacheSnapshot, historyCacheBounds, restoredHistoryFields, isCacheMapPair, sanitizeCacheValue, cloneTimelineItem, fullHydratedTimelineFromSession, markKnownFinalTimelineEntries, canonicalizeStoredTimelineEntries, threadTimelineItemId, historicalAssistantProjectionPhase, timelineTurnId, timelineProjectionIdentity, dedupeTimelineProjectionEntries, timelineSemanticProjectionKey, timelineEntriesAreTransientDuplicates, preferredTimelineDuplicate, normalizeSessionTimeline, normalizeSessionTimelineItem };
+    return { pruneWorkMaps, serializeTimelineCache, deserializeTimelineCacheEntry, takeTimelineCacheSnapshot, takeHistoryCacheSnapshot, takeWorkCacheSnapshot, historyCacheBounds, restoredHistoryFields, isCacheMapPair, sanitizeCacheValue, cloneTimelineItem, fullHydratedTimelineFromSession, markKnownFinalTimelineEntries, canonicalizeStoredTimelineEntries, threadTimelineItemId, historicalAssistantProjectionPhase, timelineTurnId, timelineProjectionIdentity, dedupeTimelineProjectionEntries, timelineSemanticProjectionKey, timelineEntriesAreTransientDuplicates, preferredTimelineDuplicate, normalizeSessionTimeline, normalizeSessionTimelineItem };
   }
   globalThis.CodexWebTimelineModel = { createDisplayIndex, createModel };
 }());

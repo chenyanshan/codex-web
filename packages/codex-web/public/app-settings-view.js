@@ -9,6 +9,8 @@
     "Appearance and new-session defaults are saved in this browser.": "外观和新会话默认值保存在当前浏览器中。",
     "These settings apply to this Codex Web server.": "这些设置对当前 Codex Web 服务器生效。",
     "Manage your signed-in devices and access.": "管理你的登录设备与访问权限。",
+    'Sign out all other devices?': '退出其他所有设备？',
+    'Sign out this device?': '退出此设备？',
     'Sign out': '退出登录',
     'Sign out other devices': '退出其他设备',
     Appearance: '外观',
@@ -120,9 +122,10 @@
       applyDefaultThreadSettings, reasoningEffortForModel, DEFAULT_LANGUAGE, DEFAULT_MESSAGE_FONT_SIZE,
       DEFAULT_THEME, DEFAULT_SITE_TITLE, DEFAULT_COLLABORATION_MODE, DEFAULT_PERMISSION_PRESET,
       setWebhookEnabled, copyWebhookEndpoint, requestWebhookKeyRotation, cancelWebhookKeyRotation,
-      rotateWebhookKey, copyWebhookKey,
+      rotateWebhookKey, copyWebhookKey, refreshWebhookSettings,
     } = context;
 
+    let devicesLoad = null, titleSave = null, titleFeedback = '';
     function renderAppSettingsSections() {
       return renderGroups([
         { id: 'device', title: 'This device', description: 'Appearance and new-session defaults are saved in this browser.',
@@ -133,9 +136,9 @@
             ${renderWebhookSettingsSection()}
             <section class="settings-section">
               <div class="settings-section-title">Account</div>
-              <button class="ghost full-width-button" id="load-auth-devices" type="button">${escapeHtml(t('Signed-in devices'))}</button>
+              <button class="ghost full-width-button" id="load-auth-devices" type="button"${devicesLoad === getAuthGeneration() ? ' disabled aria-busy="true"' : ''}>${escapeHtml(t('Signed-in devices'))}</button>
               ${state.authDevicesError ? `<p role="alert">${escapeHtml(state.authDevicesError)}</p>` : ''}
-              ${Array.isArray(state.authDevices) ? `<ul class="auth-devices">${state.authDevices.map((device) => `<li><span>${escapeHtml(device.deviceName || t('Device'))}${device.current ? ` · ${escapeHtml(t('This device'))}` : ''}<small>${escapeHtml(formatShortDateTime(device.lastSeenAt))}</small></span>${!device.current ? `<button class="danger" type="button" data-revoke-device="${escapeAttribute(device.id)}">${escapeHtml(t('Sign out'))}</button>` : ''}</li>`).join('')}</ul><button class="ghost full-width-button" id="revoke-other-devices" type="button">${escapeHtml(t('Sign out other devices'))}</button>` : ''}
+              ${Array.isArray(state.authDevices) ? `<ul class="auth-devices">${state.authDevices.map((device) => `<li><span>${escapeHtml(device.deviceName || t('Device'))}${device.current ? ` · ${escapeHtml(t('This device'))}` : ''}<small>${escapeHtml(formatShortDateTime(device.lastSeenAt))}</small></span>${!device.current ? `<button class="danger" type="button" data-revoke-device="${escapeAttribute(device.id)}">${escapeHtml(t('Sign out'))}</button>` : ''}</li>`).join('')}</ul>${state.authDevices.some(device => !device.current) ? `<button class="ghost full-width-button" id="revoke-other-devices" type="button">${escapeHtml(t('Sign out other devices'))}</button>` : ''}` : ''}
               <button class="danger compact-button full-width-button" type="button" id="settings-logout-button">Log out</button>
             </section>
       ` },
@@ -169,6 +172,8 @@
               <div class="control-group">
                 <label for="site-title-input">Browser title</label>
                 <input id="site-title-input" name="siteTitle" type="text" value="${escapeAttribute(siteTitle)}" placeholder="${escapeAttribute(DEFAULT_SITE_TITLE)}">
+                <button class="ghost compact-button" type="button" id="save-site-title"${titleSave === getAuthGeneration() ? ' disabled' : ''}>${escapeHtml(t('Save'))}</button>
+                <span class="meta" role="status">${escapeHtml(t(titleFeedback))}</span>
               </div>
             </section>
       `;
@@ -263,10 +268,19 @@
 
       const siteTitleInput = document.querySelector('#site-title-input');
       if (siteTitleInput) {
-        listenRendered(siteTitleInput, 'change', (event) => {
-          void saveSiteTitle(event.target.value);
-        });
+        const saveTitle = async () => {
+          const generation = getAuthGeneration();
+          if (titleSave === generation) return;
+          titleSave = generation; titleFeedback = '';
+          const value = siteTitleInput.value;
+          const button = document.querySelector('#save-site-title');
+          if (button) button.disabled = true;
+          try { const saved = await saveSiteTitle(value); if (isAuthRequestCurrent(generation)) titleFeedback = saved ? 'Settings saved' : 'Settings were not saved. Retry.'; }
+          finally { if (titleSave === generation) titleSave = null; if (isAuthRequestCurrent(generation)) render(); }
+        };
+        listenRendered(document.querySelector('#save-site-title'), 'click', saveTitle);
       }
+      listenRendered(document.querySelector('#webhook-retry-button'), 'click', () => void refreshWebhookSettings());
 
       const webhookEnabledToggle = document.querySelector('#webhook-enabled-toggle');
       if (webhookEnabledToggle) {
@@ -333,16 +347,21 @@
       const devicesButton = document.querySelector('#load-auth-devices');
       const loadDevices = async () => {
         const generation = getAuthGeneration();
+        if (devicesLoad === generation) return;
+        devicesLoad = generation;
+        if (devicesButton) { devicesButton.disabled = true; devicesButton.setAttribute('aria-busy', 'true'); }
         try {
           const payload = await apiFetch('/api/auth/sessions');
           if (!isAuthRequestCurrent(generation)) return;
           state.authDevices = payload.sessions; state.authDevicesError = '';
         } catch (error) { if (!isAuthRequestCurrent(generation)) return; state.authDevicesError = error.message; }
-        render();
+        finally { if (devicesLoad === generation) devicesLoad = null; }
+        if (isAuthRequestCurrent(generation)) render();
       };
       if (devicesButton) listenRendered(devicesButton, 'click', loadDevices);
       for (const button of document.querySelectorAll('[data-revoke-device], #revoke-other-devices')) {
         listenRendered(button, 'click', async () => {
+          if (button.disabled || !globalThis.confirm(t(button.id === 'revoke-other-devices' ? 'Sign out all other devices?' : 'Sign out this device?'))) return;
           const generation = getAuthGeneration();
           button.disabled = true;
           try {

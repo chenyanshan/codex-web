@@ -1,5 +1,8 @@
 // Optional-view copy follows the view instead of the startup bundle.
 Object.assign((globalThis.CodexWebOptionalCopy ||= {})['zh-CN'] ||= {}, {
+  "Loading webhook settings...": "正在加载 Webhook 设置…",
+  "Show key": "显示密钥", "Hide key": "隐藏密钥", "Regenerate": "重新生成",
+  "Copied": "已复制", "Copy": "复制", "Cancel": "取消", "Retry": "重试",
   "Enable webhook": "启用 Webhook",
   "Webhook endpoint": "Webhook 接口地址",
   "Webhook key": "Webhook 密钥",
@@ -22,6 +25,15 @@ Object.assign((globalThis.CodexWebOptionalCopy ||= {})['zh-CN'] ||= {}, {
 (function install(globalScope) {
   function createRenderer(context) {
     const { state, t, escapeHtml, translateText, escapeAttribute, createWebhookSettingsState, handleApiError, isShareContext, getAuthRequestGeneration, render, apiFetch, isAuthRequestCurrent, rememberFocusReturn, requestFocusRestore, copyTextToClipboard } = context;
+const copyTimers = {};
+function resetCopied(field) {
+  clearTimeout(copyTimers[field]);
+  const generation = getAuthRequestGeneration();
+  copyTimers[field] = setTimeout(() => {
+    delete copyTimers[field];
+    if (isAuthRequestCurrent(generation) && state.webhook[field]) { state.webhook[field] = false; render(); }
+  }, 2500);
+}
 function renderWebhookSettingsSection() {
   const webhook = state.webhook;
   const busy = webhook.loading || webhook.saving;
@@ -40,6 +52,7 @@ function renderWebhookSettingsSection() {
             <input id="webhook-enabled-toggle" type="checkbox"${webhook.enabled ? ' checked' : ''}${!webhook.loaded || busy ? ' disabled' : ''}>
           </label>
           ${webhook.error ? `<div class="meta webhook-settings-error" role="alert">${escapeHtml(translateText(webhook.error))}</div>` : ''}
+          ${webhook.error && !webhook.loaded ? `<button class="ghost compact-button" type="button" id="webhook-retry-button"${busy ? ' disabled' : ''}>${escapeHtml(t('Retry'))}</button>` : ''}
           ${webhook.loaded && !webhook.enabled ? '<div class="meta">Webhook is disabled.</div>' : ''}
           ${webhook.loaded && webhook.enabled ? `
             <div class="webhook-settings-details">
@@ -303,7 +316,6 @@ async function rotateWebhookKey() {
     requestFocusRestore();
     state.webhookRotateConfirmOpen = false;
     if (!webhook.key) {
-      requestFocusRestore();
       state.webhook.error = 'Webhook key is not available.';
     }
     return webhook;
@@ -328,8 +340,11 @@ async function copyWebhookEndpoint() {
   if (!endpoint || state.webhook.loading || state.webhook.saving) {
     return false;
   }
+  const generation = getAuthRequestGeneration();
   const copied = await copyTextToClipboard(endpoint, '#webhook-endpoint-input');
+  if (!isAuthRequestCurrent(generation)) return copied;
   state.webhook.endpointCopied = copied;
+  if (copied) resetCopied('endpointCopied');
   state.webhook.error = copied ? '' : 'Could not copy webhook endpoint.';
   render();
   return copied;
@@ -337,6 +352,7 @@ async function copyWebhookEndpoint() {
 
 async function copyWebhookKey() {
   const key = state.webhook.key || '';
+  const generation = getAuthRequestGeneration();
   if (!key) {
     return false;
   }
@@ -356,7 +372,7 @@ async function copyWebhookKey() {
     copyField.remove();
     if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
   }
-  if (state.webhook.key !== key) {
+  if (!isAuthRequestCurrent(generation) || state.webhook.key !== key) {
     return copied;
   }
   state.webhook = {
@@ -364,6 +380,7 @@ async function copyWebhookKey() {
     keyCopied: copied,
     error: copied ? '' : 'Could not copy webhook key.',
   };
+  if (copied) resetCopied('keyCopied');
   render();
   return copied;
 }

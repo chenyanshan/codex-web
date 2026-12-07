@@ -29,3 +29,19 @@ test('activity dates preserve default locale formatting with one reusable format
   for (let index = 0; index < 240; index++) renderAt(1700000000000 + index);
   assert.equal(constructions, 1, 'repeated activity renders reuse the default locale formatter');
 });
+
+test('token metrics reuse one number formatter without changing exact titles', async () => {
+  const source = await readFile(new URL('../public/work-details-view.js', import.meta.url), 'utf8');
+  let constructions = 0;
+  const CountingFormatter = class extends Intl.NumberFormat {
+    constructor(...args: ConstructorParameters<typeof Intl.NumberFormat>) { super(...args); constructions++; }
+  };
+  const { createRenderer } = vm.runInNewContext(`${source}\nCodexWebWorkView;`, { Intl: { NumberFormat: CountingFormatter, DateTimeFormat: Intl.DateTimeFormat } });
+  for (let index = 0; index < 40; index++) {
+    const view = createRenderer({ t: key => key, escapeHtml: String, escapeAttribute: String });
+    const html = view.renderWorkItem({ turnId: 'turn', activity: { tokenUsage: { total: { totalTokens: 1234567, inputTokens: 1234 }, last: { totalTokens: 1000 }, modelContextWindow: 400000 } } });
+    assert.ok(html.includes('title="1,234,567"'));
+    assert.ok(html.includes('title="1,234"'));
+  }
+  assert.equal(constructions, 1);
+});

@@ -22,7 +22,7 @@ const runtimeChineseCopy = Object.freeze({
       "Reservation cancelled": "已取消预约",
       "Maintenance failed": "维护失败",
       "Outcome unknown — inspect versions before another operation": "结果未知，请先核对版本再发起其他操作",
-      "Version information is loaded on demand.": "按需加载版本信息。",
+      "Version information loads when this page opens. Refresh status to update it.": "打开此页时加载版本信息，点击刷新状态可更新。",
       "Previous request delivery is uncertain. Refresh status before attempting another operation.": "上次请求是否送达尚未确认。请刷新状态后再考虑其他操作。",
       "Refresh status": "刷新状态",
       "Check for updates": "检查更新",
@@ -128,7 +128,7 @@ function mountRuntimeSettings(root, { apiFetch, identityKey, reloadOwner, isCurr
     }
     const operation = snapshot?.operation;
     const labels = { waiting: 'Waiting for idle', installing: 'Installing pinned version', verifying: 'Checking compatibility', applying: 'Applying installed version', succeeded: 'Running version confirmed', cancelled: 'Reservation cancelled', failed: 'Maintenance failed', outcome_unknown: 'Outcome unknown — inspect versions before another operation' };
-    const status = element('p', message || (operation ? `${t(labels[operation.phase] || operation.phase)}${operation.targetVersion ? ` · ${operation.targetVersion}` : ''}` : 'Version information is loaded on demand.'), 'meta');
+    const status = element('p', message || (operation ? `${t(labels[operation.phase] || operation.phase)}${operation.targetVersion ? ` · ${operation.targetVersion}` : ''}` : 'Version information loads when this page opens. Refresh status to update it.'), 'meta');
     status.setAttribute('role', 'status'); versionPanel.append(status);
     if (operation?.reasons?.length) versionPanel.append(element('p', operation.reasons.map(reason => {
       const scheduled = reason.match(/^(\d+) scheduled execution\(s\) active$/);
@@ -174,7 +174,7 @@ function mountRuntimeSettings(root, { apiFetch, identityKey, reloadOwner, isCurr
     } catch { busy = false; render('Request outcome is unknown. Refresh status; do not repeat the operation.'); }
   }
   async function schedule(kind) {
-    const body = { id: crypto.randomUUID(), kind, ...(kind === 'upgrade' ? { targetVersion } : {}) };
+    const body = { id: globalObject.crypto?.randomUUID?.() || (globalObject.crypto?.getRandomValues ? Array.from(globalObject.crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('') : `maintenance-${Date.now()}-${Math.random().toString(36).slice(2)}`), kind, ...(kind === 'upgrade' ? { targetVersion } : {}) };
     savePending(body);
     await mutate('/api/runtime/maintenance', body);
   }

@@ -1,3 +1,4 @@
+import { createStreamAuthorization } from './sse_authorization.js';
 import { ensureLegacySessionImportScope } from './legacy_session_import.js';
 import { handleUserInputRoute } from './user_input_routes.js';
 import { FileUserInputStore } from './user_input_store.js';
@@ -33,7 +34,7 @@ import {
 import type { PublicAuthSession } from './auth_store.js';
 import type { CodexWebConfig } from './config.js';
 import type { CodexWebEventReplay, CodexWebStoredEvent } from './event_bus.js';
-import { retainedEventSize } from './event_memory.js';
+import { retainedEventSize, coalesceLiveEvent } from './event_memory.js';
 import { presentCodexWebEvent, type CodexWebEventAudience } from './event_model.js';
 import {
   projectDisplayNameKey,
@@ -113,6 +114,7 @@ import {
 } from './aiops_webhook.js';
 
 export interface CodexWebAuthLike {
+  readonly authorizationRevision?: string | number;
   diagnostics?(): Record<string, unknown>;
   isConfigured(): Promise<boolean>;
   login(args: {
@@ -152,6 +154,8 @@ const privateStreamChecks = new Set<() => Promise<void>>();
 const recheckPrivateStreams = () => Promise.all([...privateStreamChecks].map((check) => check()));
 const responseMetricFinish = new WeakMap<ServerResponse, (status: number) => void>();
 const responseMetrics = new WeakMap<ServerResponse, HttpMetrics>();
+const streamAuthorizationDeadline = new WeakMap<ServerResponse, number>();
+const streamAuthorizationRevision = new WeakMap<ServerResponse, () => string | undefined>();
 const streamAuthorization = new WeakMap<ServerResponse, (turnId: string) => Promise<boolean>>();
 
 function streamAccess(state: CodexWebIdentityState | null, principal: CodexWebPrincipal, threadId: string | null | undefined): string {
@@ -175,6 +179,7 @@ interface CodexWebWebhookCredentialResult {
 }
 
 interface CodexWebIdentityStoreLike {
+  readonly authorizationRevision?: number;
   readState(): Promise<CodexWebIdentityState>;
   readSnapshot?(): Promise<CodexWebIdentityState>;
   setMultiUserEnabled?(enabled: boolean): Promise<CodexWebIdentityState>;
@@ -850,6 +855,10 @@ async function handleRequest({
 
   const identityState = identityStore ? await readIdentitySnapshot(identityStore) : null;
   const principal = authContext.session.principal ?? localAdminPrincipal();
+  const sessionExpiry = Date.parse(authContext.session.expiresAt ?? '');
+  if (Number.isFinite(sessionExpiry)) streamAuthorizationDeadline.set(response, sessionExpiry);
+  streamAuthorizationRevision.set(response, () => auth.authorizationRevision === undefined || identityStore && identityStore.authorizationRevision === undefined
+    ? undefined : `${auth.authorizationRevision}:${identityStore?.authorizationRevision ?? ''}`);
   streamAuthorization.set(response, async (turnId) => {
     const current = await auth.verifyToken(authContext.token);
     if (!current || JSON.stringify(current.principal ?? localAdminPrincipal()) !== JSON.stringify(principal)) return false;
@@ -1138,7 +1147,7 @@ async function handleRequest({
     }
     writeJson(response, 200, {
       session: presentSessionSummary(session),
-      turnSnapshot: presentActiveTurnSnapshot(runtime, session.activeTurnId, 'workspace'),
+      ...(shouldIncludeTimelineTurnSnapshot(request, url) ? { turnSnapshot: presentActiveTurnSnapshot(runtime, session.activeTurnId, 'workspace') } : {}),
     });
     return;
   }
@@ -2552,6 +2561,7 @@ async function handlePublicShareRequest({
     return true;
   }
   if (shareEventsMatch) {
+    streamAuthorizationRevision.set(response, () => identityStore.authorizationRevision === undefined ? undefined : String(identityStore.authorizationRevision));
     streamAuthorization.set(response, async () => {
       if (await identityStore.findShareByToken!(token) !== shareId) return false;
       const currentState = await readIdentitySnapshot(identityStore);
@@ -4324,7 +4334,7 @@ async function handleMultiUserRequest({
         includeDetails: false,
         includeWorkDetails,
       }),
-      turnSnapshot: presentActiveTurnSnapshot(runtime, runtimeSession.activeTurnId, audience),
+      ...(shouldIncludeTimelineTurnSnapshot(request, url) ? { turnSnapshot: presentActiveTurnSnapshot(runtime, runtimeSession.activeTurnId, audience) } : {}),
     });
     return true;
   }
@@ -5244,6 +5254,7 @@ async function handleAdminManagementRequest({
     if (identityState.settings.multiUserEnabled === true && state.settings.multiUserEnabled !== true) {
       closeSseConnections();
     }
+    await recheckPrivateStreams();
     writeJson(response, 200, { settings: state.settings });
     return true;
   }
@@ -5271,6 +5282,7 @@ async function handleAdminManagementRequest({
     if (existing && project.showWorkDetailsToMembers !== existing.showWorkDetailsToMembers) {
       closeSseConnections();
     }
+    await recheckPrivateStreams();
     writeJson(response, 201, { project });
     return true;
   }
@@ -5303,6 +5315,7 @@ async function handleAdminManagementRequest({
     if (project.showWorkDetailsToMembers !== existing.showWorkDetailsToMembers) {
       closeSseConnections();
     }
+    await recheckPrivateStreams();
     writeJson(response, 200, { project });
     return true;
   }
@@ -5327,6 +5340,7 @@ async function handleAdminManagementRequest({
         ? projectIds.map((projectId) => ({ projectId, canRead: true, canCreate: true, canWrite: true }))
         : normalizeRoleProjectGrants(body.projectGrants),
     });
+    await recheckPrivateStreams();
     writeJson(response, 201, { role });
     return true;
   }
@@ -5356,6 +5370,7 @@ async function handleAdminManagementRequest({
         roleIds,
         directProjectGrants: Array.isArray(body.directProjectGrants) ? body.directProjectGrants as any[] : [],
       });
+      await recheckPrivateStreams();
       writeJson(response, 201, { user: presentAdminUser(user) });
     } catch (error) {
       if (isUsernameConflictError(error)) {
@@ -5390,6 +5405,7 @@ async function handleAdminManagementRequest({
         roleIds,
         directProjectGrants: Array.isArray(body.directProjectGrants) ? body.directProjectGrants as any[] : undefined,
       });
+      await recheckPrivateStreams();
       writeJson(response, 200, { user: presentAdminUser(user) });
     } catch (error) {
       if (!(error instanceof Error) || !/^Unknown user:/u.test(error.message)) throw error;
@@ -5404,6 +5420,7 @@ async function handleAdminManagementRequest({
     }
     try {
       await identityStore.deleteUser(decodeURIComponent(adminUserMatch[1]!));
+      await recheckPrivateStreams();
       response.statusCode = 204;
       response.end();
     } catch (error) {
@@ -6464,7 +6481,7 @@ function presentActiveTurnSnapshot(
     return null;
   }
   const replay = runtime.getTurnEventReplay(turnId, null, runtime.eventBus.epoch);
-  const entries = runtime.getTurnEventSnapshot(turnId);
+  const entries = replay.snapshot ?? runtime.getTurnEventSnapshot(turnId);
   const threadId = runtime.threadIdForTurn?.(turnId);
   const timelineCheckpoint = threadId ? runtime.getTimelineCheckpoint?.(threadId) : undefined;
   const events = entries
@@ -7998,6 +8015,7 @@ export async function streamTurnEvents({
   audience?: CodexWebEventAudience;
   authorizationDeadline?: number;
 }): Promise<void> {
+  authorizationDeadline ??= streamAuthorizationDeadline.get(response);
   const maxQueuedLiveEvents = 64;
   const maxQueuedLiveBytes = 2 * 1024 * 1024;
   const pendingLiveEvents: CodexWebStoredEvent[] = [];
@@ -8055,7 +8073,7 @@ export async function streamTurnEvents({
     const timelineCheckpoint = currentTimelineCheckpoint();
     if (timelineCheckpoint) sentTimelineGeneration = timelineCheckpoint.generation;
     const snapshotEntries = reset
-      ? compatibleRuntime.getTurnEventSnapshot?.(turnId) ?? []
+      ? replay.snapshot ?? compatibleRuntime.getTurnEventSnapshot?.(turnId) ?? []
       : [];
     const snapshotEvents = snapshotEntries
       .map((entry) => {
@@ -8109,16 +8127,15 @@ export async function streamTurnEvents({
     response.once('error', finish);
   });
 
-  const authorized = async (): Promise<boolean> => {
-    if (authorizationDeadline !== undefined && Date.now() >= authorizationDeadline) return false;
-    try {
-      const valid = await streamAuthorization.get(response)?.(turnId) ?? true;
-      return valid && (authorizationDeadline === undefined || Date.now() < authorizationDeadline);
-    } catch { return false; }
-  };
+  const authorization = createStreamAuthorization(async () => await streamAuthorization.get(response)?.(turnId) ?? true, authorizationDeadline, Date.now, () => streamAuthorizationRevision.get(response)?.());
   const writeChunk = async (chunk: string): Promise<boolean> => {
-    if (!await authorized()) { cleanup(); return false; }
-    if (closed || response.writableEnded || response.destroyed) {
+    let generation: number;
+    do {
+      generation = authorization.generation;
+      if (!await authorization.authorized()) { cleanup(); return false; }
+    } while (generation !== authorization.generation);
+
+    if (closed || response.writableEnded || response.destroyed || (authorizationDeadline !== undefined && Date.now() >= authorizationDeadline)) {
       return false;
     }
     if (response.write(chunk)) {
@@ -8129,8 +8146,9 @@ export async function streamTurnEvents({
   };
 
   const writeEvent = async (entry: CodexWebStoredEvent): Promise<void> => {
-    const checkpoint = currentTimelineCheckpoint();
-    if (checkpoint && sentTimelineGeneration && checkpoint.generation !== sentTimelineGeneration) {
+    const threadId = runtime.threadIdForTurn?.(turnId);
+    const generation = threadId && runtime.getTimelineGeneration?.(threadId) || entry.event.timelineCheckpoint?.generation;
+    if (generation && sentTimelineGeneration && generation !== sentTimelineGeneration) {
       const control = snapshotControl(readReplay(null, runtime.eventBus?.epoch), 'timeline_generation_changed');
       snapshotThroughSequence = Math.max(snapshotThroughSequence, control.throughSequence);
       if (!await writeChunk(control.frame)) return;
@@ -8195,12 +8213,35 @@ export async function streamTurnEvents({
     }
   };
 
+  const mergeQueued = (queue: CodexWebStoredEvent[], entry: CodexWebStoredEvent): number | null => {
+    if (entry.event.type === 'turn.activity') {
+      const index = queue.findIndex(previous => previous.event.type === 'turn.activity' && previous.event.turnId === entry.event.turnId);
+      if (index >= 0) {
+        const previous = queue.splice(index, 1)[0]!;
+        queue.push(entry);
+        return retainedEventSize(entry.event) - retainedEventSize(previous.event);
+      }
+    }
+    const previous = queue.at(-1);
+    if (!previous) return null;
+    const event = coalesceLiveEvent(previous.event, entry.event);
+    // A merged frame remains subject to the queue byte bound; never truncate it.
+    if (!event || retainedEventSize(event) > maxQueuedLiveBytes) return null;
+    queue[queue.length - 1] = { event, sequence: entry.sequence };
+    return retainedEventSize(event) - retainedEventSize(previous.event);
+  };
+
   const enqueueLiveEvent = (entry: CodexWebStoredEvent): void => {
     if (closed || entry.sequence <= snapshotThroughSequence) {
       return;
     }
     if (slowConsumerResetPending) {
       return;
+    }
+    const merged = mergeQueued(liveEvents, entry);
+    if (merged !== null) {
+      liveEventBytes += merged;
+      if (liveEventBytes <= maxQueuedLiveBytes) { void flushLiveEvents(); return; }
     }
     const entryBytes = retainedEventSize(entry.event);
     if (
@@ -8219,6 +8260,9 @@ export async function streamTurnEvents({
 
   const unsubscribe = runtime.subscribeToTurn(turnId, (entry) => {
     if (replaying) {
+      if (slowConsumerResetPending) return;
+      const merged = mergeQueued(pendingLiveEvents, entry);
+      if (merged !== null) { pendingLiveBytes += merged; if (pendingLiveBytes <= maxQueuedLiveBytes) return; }
       const entryBytes = retainedEventSize(entry.event);
       if (
         pendingLiveEvents.length >= maxQueuedLiveEvents
@@ -8268,7 +8312,7 @@ export async function streamTurnEvents({
     request.socket.destroy();
   });
 
-  checkAuthorization = async () => { if (!await authorized()) cleanup(); };
+  checkAuthorization = async () => { authorization.invalidate(); if (!await authorization.authorized()) cleanup(); };
   if (streamAuthorization.has(response)) privateStreamChecks.add(checkAuthorization);
   let authorizationPolling = false;
   authorizationTimer = setInterval(() => {

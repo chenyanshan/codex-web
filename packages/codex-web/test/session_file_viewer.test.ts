@@ -26,7 +26,7 @@ function harness(fetch: (url: string, options: RequestInit) => Promise<Response>
   const attached = new Set();
   const controls = new Map(['download-full-session-file', 'session-file-download-feedback', 'session-file-download-status', 'cancel-session-file-download']
     .map(id => [`#${id}`, { dataset: {}, disabled: false, hidden: true, textContent: '', click: () => {} }]));
-  let authFailures = 0, renders = 0;
+  let authFailures = 0, renders = 0, markdownRenders = 0, htmlEscapes = 0;
   class BrowserUrl extends URL {
     static createObjectURL(blob: Blob) { creates.push(blob); return `blob:${creates.length}`; }
     static revokeObjectURL(url: string) { revokes.push(url); }
@@ -58,7 +58,8 @@ function harness(fetch: (url: string, options: RequestInit) => Promise<Response>
   });
   vm.runInContext(recovery + '\n' + viewer, context);
   const renderer = context.CodexWebFileViewer.createRenderer({
-    state, getOwner: () => 's1', loadIsCurrent: (controller: AbortController) => !controller.signal.aborted,
+    state, renderMarkdown: (text: string) => { markdownRenders++; return `<p>${text}</p>`; }, escapeAttribute: (text: string) => { htmlEscapes++; return text; },
+    getOwner: () => 's1', loadIsCurrent: (controller: AbortController) => !controller.signal.aborted,
     render: () => { renders++; }, t: (label: string) => label, isShareContext: () => false,
     onAuthError: () => { authFailures++; },
     listen: (element: { click: () => void }, _type: string, callback: () => void) => { element.click = callback; },
@@ -68,7 +69,7 @@ function harness(fetch: (url: string, options: RequestInit) => Promise<Response>
   const cancel = controls.get('#cancel-session-file-download')!;
   renderer.bindFullDownload();
   return { renderer, state, file, button, status, cancel, creates, revokes, timers, anchors, attached, submissions,
-    authFailures: () => authFailures, renders: () => renders };
+    authFailures: () => authFailures, renders: () => renders, markdownRenders: () => markdownRenders, htmlEscapes: () => htmlEscapes };
 }
 
 function overflowingBody() {
@@ -215,4 +216,32 @@ test('growing a buffered download switches to form POST and retains only its emp
   assert.equal(h.submissions[0].fields[0].value, 'opaque');
   assert.deepEqual([...h.attached].map((element: any) => element.tag), ['iframe']);
   assert.equal(h.cancel.hidden, true);
+});
+
+test('preview replacement and teardown revoke both preview and completed download URLs', async () => {
+  const h = harness(async () => new Response(new Uint8Array([1, 2, 3])));
+  Object.assign(h.file, { kind: 'pdf', mimeType: 'application/pdf', previewTruncated: false });
+  await h.renderer.loadResolvedSessionFile(h.file, new AbortController());
+  assert.equal(h.creates.length, 1);
+  await h.renderer.loadResolvedSessionFile(h.file, new AbortController());
+  assert.deepEqual(h.revokes, ['blob:1']);
+  h.button.click(); await flush(); await flush();
+  assert.equal(h.creates.length, 3);
+  h.renderer.discardFullDownload(); h.renderer.revokeSessionFileObjectUrl();
+  assert.deepEqual(h.revokes, ['blob:1', 'blob:3', 'blob:2']);
+  assert.equal(h.timers.size, 0);
+});
+test('unchanged Markdown and HTML previews reuse rendering and teardown releases their cache', () => {
+  const h = harness(async () => new Response('unused'));
+  for (let i = 0; i < 50; i++) h.renderer.renderSessionFileDocument(h.file);
+  assert.equal(h.markdownRenders(), 1);
+  h.state.currentSessionFileContent = 'changed';
+  h.renderer.renderSessionFileDocument(h.file); assert.equal(h.markdownRenders(), 2);
+  Object.assign(h.file, { kind: 'html' });
+  h.renderer.renderSessionFileDocument(h.file);
+  const escapes = h.htmlEscapes();
+  for (let i = 0; i < 50; i++) h.renderer.renderSessionFileDocument(h.file);
+  assert.equal(h.htmlEscapes(), escapes);
+  h.renderer.discardFullDownload(); h.renderer.renderSessionFileDocument(h.file);
+  assert.ok(h.htmlEscapes() > escapes);
 });

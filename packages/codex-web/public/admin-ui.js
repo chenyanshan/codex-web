@@ -7,6 +7,7 @@
     'Unsaved changes': '尚未保存',
     'Load the required list to edit these settings.': '请先加载所需列表，再编辑这些设置。',
     'Leave blank to use the folder name.': '留空则使用文件夹名称。',
+    "No signed-in devices.": "暂无已登录设备。",
     "Account details": "账户详情",
     "Administrative access": "管理员权限",
     "Project access": "项目访问权限",
@@ -221,7 +222,7 @@
       return `<div class="admin-record-header admin-user-header" aria-hidden="true"><span>${h(t('Account'))}</span><span>${h(t('Status'))}</span><span>${h(t('Role'))}</span><span>${h(t('Actions'))}</span></div>` + users.map((user) => {
         const role = state.admin.roles.find(item => item.id === adminUserRoleId(user));
         const currentAccount = String(state.authSession?.principal?.userId || '') === String(user?.id || '');
-        const draft = editors.get('user', user.id, { username: user.username || '', email: user.email || '', password: '', enabled: user.enabled !== false, roleId: adminUserRoleId(user) });
+        const draft = editors.peek('user', user.id) || {};
         return `<article class="admin-row admin-user-row" data-selected="${String(state.admin.editingUserId === user.id)}"><div class="admin-user-identity">
           <div class="admin-row-title-line"><span class="admin-row-main" data-i18n-skip>${h(user.username || user.id)}</span>${currentAccount ? `<span class="admin-status-badge">${h(t('Current account'))}</span>` : ''}</div>
           <span class="admin-row-meta" data-i18n-skip>${h(user.email || '')}</span><details class="admin-record-identifiers"><summary>${h(t('Account details'))}</summary><span data-i18n-skip>${h(user.id || '')}<br>${h(adminUserRoleId(user) || '')}</span></details></div>
@@ -248,14 +249,19 @@
 
     function renderSessions() {
       if (!state.admin.sessions.length) return `<div class="meta">${h(t('No sessions found.'))}</div>`;
+      const users = new Map(state.admin.users.map(user => [String(user.id), user]));
+      const projects = new Map(state.admin.projects.map(project => [String(project.id).trim(), project]));
       return sortedAdminSessions().slice((state.admin.sessionsPage || 0) * 30, ((state.admin.sessionsPage || 0) + 1) * 30).map((session) => {
-        const owner = adminUserName(session.ownerUserId || session.userId);
+        const userId = String(session.ownerUserId || session.userId || '');
+        const owner = users.get(userId)?.username || userId || 'unknown';
+        const project = projects.get(String(session.projectId || '').trim());
+        const projectName = project ? adminProjectVisibleName(project) : String(session.projectDisplayName || '').trim() || 'Unknown project';
         const modeLabel = session.archived === true ? t('Archived') : t('Not archived');
         const summary = String(session.summary || '').trim();
         const selected = String(state.admin.observedSession?.id || '') === String(session.id || '');
         const updatedAt = String(session.updatedAt || session.createdAt || '');
         const timestamp = context.formatShortDateTime(updatedAt);
-        return `<article class="admin-row admin-session-row" data-selected="${String(selected)}"><button class="admin-session-open" type="button" data-admin-session-id="${a(session.id)}" aria-pressed="${String(selected)}"><span class="admin-row-title-line"><span class="admin-row-main" data-i18n-skip>${h(context.sessionDisplayTitle({ ...session, firstUserInput: session.summary }))}</span><span class="admin-status-badge" data-tone="${session.archived === true ? 'muted' : 'success'}">${h(modeLabel)}</span></span><span class="admin-session-summary${summary ? '' : ' is-empty'}"${summary ? ' data-i18n-skip' : ''}>${h(summary || t('No prompt preview'))}</span><span class="admin-session-footer"><span class="admin-row-meta" data-i18n-skip title="${a(session.id)}">${h(`${owner} · ${adminProjectNameById(session.projectId, session.projectDisplayName)}`)}</span>${timestamp ? `<time class="admin-row-meta" datetime="${a(updatedAt)}" data-i18n-skip>${h(timestamp)}</time>` : ''}</span></button></article>`;
+        return `<article class="admin-row admin-session-row" data-selected="${String(selected)}"><button class="admin-session-open" type="button" data-admin-session-id="${a(session.id)}" aria-pressed="${String(selected)}"><span class="admin-row-title-line"><span class="admin-row-main" data-i18n-skip>${h(context.sessionDisplayTitle({ ...session, firstUserInput: session.summary }))}</span><span class="admin-status-badge" data-tone="${session.archived === true ? 'muted' : 'success'}">${h(modeLabel)}</span></span><span class="admin-session-summary${summary ? '' : ' is-empty'}"${summary ? ' data-i18n-skip' : ''}>${h(summary || t('No prompt preview'))}</span><span class="admin-session-footer"><span class="admin-row-meta" data-i18n-skip title="${a(session.id)}">${h(`${owner} · ${projectName}`)}</span>${timestamp ? `<time class="admin-row-meta" datetime="${a(updatedAt)}" data-i18n-skip>${h(timestamp)}</time>` : ''}</span></button></article>`;
       }).join('');
     }
 
@@ -317,13 +323,13 @@
       const admin = state.admin, metrics = admin.metrics, http = metrics?.http, storage = metrics?.storage;
       const number = value => Number.isFinite(value) ? String(Math.round(value * 10) / 10) : '—';
       const bytes = value => Number.isFinite(value) ? `${number(value / 1048576)} MiB` : '—';
-      const row = (label, value) => `<div><dt>${h(t(label))}</dt><dd data-i18n-skip>${h(value)}</dd></div>`;
+      const row = (label, value, warning = false) => `<div${warning ? ' class="admin-metric-warning"' : ''}><dt>${h(t(label))}</dt><dd data-i18n-skip>${h(value)}</dd></div>`;
       const labels = { sessions: 'Sessions', status: 'Execution status', history: 'History', admin: 'Administration', upload: 'Uploads', report: 'Reports', files: 'File transfers', events: 'Event connection', auth: 'Authentication', api: 'Other API', static: 'Static files', health: 'Health checks', other: 'Other' };
       return `<section class="admin-system-page"><div class="admin-audit-heading"><h2>${h(t('System'))}</h2><button class="ghost compact-button" type="button" id="admin-system-refresh"${admin.loading ? ' disabled' : ''}>${h(t('Refresh'))}</button></div>
         ${['version', 'metrics', 'devices', 'settings'].map(resourceFeedback).join('')}
-        <section class="admin-system-section"><h3>${h(t('Service overview'))}</h3><dl class="admin-system-facts">${row('Build', admin.version?.buildId || '—')}${row('Uptime', Number.isFinite(http?.uptimeSeconds) ? `${Math.floor(http.uptimeSeconds / 86400)}d ${Math.floor(http.uptimeSeconds % 86400 / 3600)}h ${Math.floor(http.uptimeSeconds % 3600 / 60)}m (${number(http.uptimeSeconds)} s)` : '—')}${row('API P95 (ms)', http?.samples ? number(http.requestP95Ms) : '—')}${row('Active event connections', number(http?.activeStreams))}${row('Stream recoveries / resets', http ? `${number(http.sseReplays)} / ${number(http.sseResets)}` : '—')}</dl></section><section class="admin-system-section"><h3>${h(t('Managed storage'))}</h3><dl class="admin-system-facts">${row('Managed storage limit', bytes(storage?.managedStorageMaxBytes))}${row('Project upload limit', bytes(storage?.projectUploadMaxBytes))}${row('Storage cleanup failures', number(storage?.backgroundFailures))}</dl></section>
-        ${http?.routes ? `<section class="admin-system-section"><h3>${h(t('Service metrics'))}</h3><p class="meta">${h(t('P95 uses recent completed requests; event connections measure the handshake.'))}</p><div class="admin-metrics-scroll" role="region" aria-label="${h(t('Service metrics'))}" tabindex="0"><table class="admin-table"><thead><tr>${['Request type', 'Requests', 'Errors (5xx)', 'Client errors (4xx)', 'P95 (ms)'].map(label => `<th>${h(t(label))}</th>`).join('')}</tr></thead><tbody>${Object.entries(http.routes).map(([name, value]) => `<tr><td>${h(t(labels[name] || name))}</td><td>${number(value.requests)}</td><td>${number(value.errors)}</td><td>${number(value.clientErrors)}</td><td>${value.samples ? number(value.requestP95Ms) : '—'}</td></tr>`).join('')}</tbody></table></div></section>` : ''}
-        <section class="admin-system-section"><h3>${h(t('Signed-in devices'))}</h3><ul class="auth-devices">${(admin.devices || []).map(device => `<li><span data-i18n-skip>${h(device.deviceName || t('Device'))}${device.current ? ` · ${h(t('This device'))}` : ''}<small>${h(context.formatShortDateTime(device.lastSeenAt))}</small></span></li>`).join('')}</ul></section>
+        <section class="admin-system-section"><h3>${h(t('Service overview'))}</h3><dl class="admin-system-facts">${row('Build', admin.version?.buildId || '—')}${row('Uptime', Number.isFinite(http?.uptimeSeconds) ? `${Math.floor(http.uptimeSeconds / 86400)}d ${Math.floor(http.uptimeSeconds % 86400 / 3600)}h ${Math.floor(http.uptimeSeconds % 3600 / 60)}m` : '—')}${row('API P95 (ms)', http?.samples ? number(http.requestP95Ms) : '—')}${row('Active event connections', number(http?.activeStreams))}${row('Stream recoveries / resets', http ? `${number(http.sseReplays)} / ${number(http.sseResets)}` : '—')}</dl></section><section class="admin-system-section"><h3>${h(t('Managed storage'))}</h3><dl class="admin-system-facts">${row('Managed storage limit', bytes(storage?.managedStorageMaxBytes))}${row('Project upload limit', bytes(storage?.projectUploadMaxBytes))}${row('Storage cleanup failures', number(storage?.backgroundFailures), storage?.backgroundFailures > 0)}</dl></section>
+        ${http?.routes ? `<section class="admin-system-section"><h3>${h(t('Service metrics'))}</h3><p class="meta">${h(t('P95 uses recent completed requests; event connections measure the handshake.'))}</p><div class="admin-metrics-scroll" role="region" aria-label="${h(t('Service metrics'))}" tabindex="0"><table class="admin-table"><thead><tr>${['Request type', 'Requests', 'Errors (5xx)', 'Client errors (4xx)', 'P95 (ms)'].map(label => `<th>${h(t(label))}</th>`).join('')}</tr></thead><tbody>${Object.entries(http.routes).map(([name, value]) => `<tr><td>${h(t(labels[name] || name))}</td><td>${number(value.requests)}</td><td${value.errors > 0 ? ' class="admin-metric-warning"' : ''}>${number(value.errors)}</td><td>${number(value.clientErrors)}</td><td>${value.samples ? number(value.requestP95Ms) : '—'}</td></tr>`).join('')}</tbody></table></div></section>` : ''}
+        <section class="admin-system-section"><h3>${h(t('Signed-in devices'))}</h3>${!admin.devices?.length && resources.get('devices').loaded ? `<p class="meta">${h(t('No signed-in devices.'))}</p>` : ''}<ul class="auth-devices">${(admin.devices || []).map(device => `<li><span data-i18n-skip>${h(device.deviceName || t('Device'))}${device.current ? ` · ${h(t('This device'))}` : ''}<small>${h(context.formatShortDateTime(device.lastSeenAt))}</small></span></li>`).join('')}</ul></section>
         ${context.renderAdminSettingsSection({ showLoadingNote: true })}
       </section>`;
     }
@@ -345,7 +351,7 @@
       const shell = context.document.createElement('div');
       shell.className = 'shell';
       shell.innerHTML = context.localizeFragment(`<div class="screen page-screen admin-console-screen">${context.renderPageNav('Admin Console')}<main class="admin-console-page">${renderSections()}</main></div>`);
-      return context.localizeElement(shell);
+      return shell;
     }
 
     function normalizeAdminItems(payload) {
@@ -424,11 +430,12 @@
     }
 
     function sortedAdminSessions() {
-      return [...state.admin.sessions].sort(compareAdminSessions);
+      const times = new Map(state.admin.sessions.map(session => [session, adminSessionSortTime(session)]));
+      return [...state.admin.sessions].sort((left, right) => compareAdminSessions(left, right, times));
     }
 
-    function compareAdminSessions(left, right) {
-      return adminSessionSortTime(right) - adminSessionSortTime(left)
+    function compareAdminSessions(left, right, times) {
+      return (times?.get(right) ?? adminSessionSortTime(right)) - (times?.get(left) ?? adminSessionSortTime(left))
         || String(right?.updatedAt || '').localeCompare(String(left?.updatedAt || ''))
         || String(right?.createdAt || '').localeCompare(String(left?.createdAt || ''))
         || String(left?.id || '').localeCompare(String(right?.id || ''));
@@ -624,6 +631,20 @@
 
     function bindEvents() {
       bindSidebarScrolling();
+      const menus = [...document.querySelectorAll('.admin-row-more')];
+      const closeMenus = except => { for (const menu of menus) if (menu !== except) menu.open = false; };
+      for (const menu of menus) listenRendered(menu, 'toggle', () => {
+        if (!menu.open) return;
+        closeMenus(menu);
+        const panel = menu.querySelector('.admin-row-secondary'), bounds = menu.getBoundingClientRect();
+        panel.style.left = `${Math.max(8, bounds.right - panel.offsetWidth)}px`;
+        panel.style.top = `${Math.max(8, Math.min(bounds.bottom + 4, innerHeight - panel.offsetHeight - 8))}px`;
+      });
+      if (menus.length) {
+        listenRendered(document, 'click', event => { if (!event.target.closest('.admin-row-more')) closeMenus(); });
+        listenRendered(document, 'keydown', event => { if (event.key === 'Escape') { const open = menus.find(menu => menu.open); closeMenus(); open?.querySelector('summary')?.focus(); } });
+        listenRendered(document, 'scroll', () => closeMenus(), { capture: true });
+      }
       const filters = document.querySelector('.admin-filter-disclosure');
       if (filters) listenRendered(filters, 'toggle', () => { state.admin.filtersExpanded = filters.open; });
       const adminMultiUserToggle = document.querySelector('#admin-multi-user-toggle');
@@ -707,12 +728,6 @@
         if (page * 30 >= state.admin.sessions.length && state.admin.sessionsHasMore) void refreshAdminSessions({ cursor: state.admin.sessionsNextCursor });
         else { state.admin.sessionsPage = Math.max(0, page); render(); }
         document.querySelector('.admin-content')?.scrollTo?.({ top: 0 });
-      });
-      const adminPageSelect = document.querySelector('#admin-page-select');
-      if (adminPageSelect) listenRendered(adminPageSelect, 'change', () => {
-        cancelSessionOpen(); state.admin.page = normalizeAdminPage(adminPageSelect.value);
-        state.admin.editorKind = ''; state.admin.editingProjectId = ''; state.admin.editingRoleId = ''; state.admin.editingUserId = ''; state.admin.notice = '';
-        render(); void refreshAdminConsole({ force: false });
       });
       for (const button of document.querySelectorAll('button[data-admin-page]')) {
         listenRendered(button, 'click', () => {

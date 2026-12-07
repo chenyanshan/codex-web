@@ -22,6 +22,9 @@
     /** @type {ReadingPosition | null} */
     let pending = null;
     const frame = options.frame || requestAnimationFrame;
+    let cachedOwner = '', cachedRaw = '';
+    /** @type {Record<string, ReadingPosition>} */
+    let cachedPositions = {};
     function currentScope() {
       const next = `${options.getOwner()}\u0000${options.getSessionId()}`;
       if (next !== scope) { scope = next; revision++; restoration++; applied = null; }
@@ -41,11 +44,14 @@
       currentScope();
       const timeline = options.getTimeline();
       const rect = timeline?.getBoundingClientRect();
-      const nodes = Array.from(timeline?.querySelectorAll('[data-timeline-id]') || []);
-      const anchors = rect ? nodes.filter(node => {
+      /** @type {ReadingAnchor[]} */
+      const anchors = [];
+      if (rect) for (const node of timeline?.querySelectorAll('[data-timeline-id]') || []) {
         const box = node.getBoundingClientRect();
-        return box.bottom > rect.top && box.top < rect.bottom;
-      }).slice(0, 3).map(node => ({ id: node.getAttribute('data-timeline-id') || '', offset: node.getBoundingClientRect().top - rect.top })) : [];
+        if (box.top >= rect.bottom) break;
+        if (box.bottom > rect.top) anchors.push({ id: node.getAttribute('data-timeline-id') || '', offset: box.top - rect.top });
+        if (anchors.length === 3) break;
+      }
       const bottomOffset = timeline ? Math.max(0, timeline.scrollHeight - timeline.clientHeight - timeline.scrollTop) : 0;
       return {
         sessionId: options.getSessionId(), owner: options.getOwner(), revision,
@@ -70,17 +76,23 @@
         if (snapshot.shouldFollowLatest && options.isLatestWindow()) {
           timeline.scrollTop = timeline.scrollHeight;
         } else {
-          const nodes = Array.from(timeline.querySelectorAll('[data-timeline-id]'));
+          const nodes = new Map();
+          for (const item of timeline.querySelectorAll('[data-timeline-id]')) {
+            const id = item.getAttribute('data-timeline-id');
+            if (id && !nodes.has(id)) nodes.set(id, item);
+          }
           const anchors = snapshot.anchors.map(item => ({ ...item, id: options.resolveAnchorId?.(item.id) || item.id }));
-          const anchor = anchors.find(item => nodes.some(node => node.getAttribute('data-timeline-id') === item.id));
-          const node = anchor && nodes.find(item => item.getAttribute('data-timeline-id') === anchor.id);
+          const anchor = anchors.find(item => nodes.has(item.id));
+          const node = anchor && nodes.get(anchor.id);
           timeline.scrollTop = node && anchor
             ? timeline.scrollTop + node.getBoundingClientRect().top - timeline.getBoundingClientRect().top - anchor.offset
             : Math.max(0, snapshot.scrollTop);
         }
         applied = { element: timeline, top: timeline.scrollTop };
         options.setFollowing(snapshot.shouldFollowLatest && options.isLatestWindow());
-        remember();
+        // The restored anchors already describe this viewport. Do not measure
+        // the entire layout immediately after writing scrollTop.
+        remember({ ...snapshot, scrollTop: applied.top, updatedAt: Date.now() });
       };
       apply(); frame(apply);
       return true;
@@ -88,9 +100,12 @@
     /** @param {string} owner @returns {Record<string, ReadingPosition>} */
     function read(owner) {
       try {
-        const raw = JSON.parse(options.storage.getItem(`codexWebReading:${owner}`) || '{}');
+        const stored = options.storage.getItem(`codexWebReading:${owner}`) || '{}';
+        if (cachedOwner === owner && cachedRaw === stored) return cachedPositions;
+        cachedOwner = owner; cachedRaw = stored; cachedPositions = {};
+        const raw = JSON.parse(stored);
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-        return Object.fromEntries(Object.entries(raw).filter(([id, value]) => {
+        return cachedPositions = Object.fromEntries(Object.entries(raw).filter(([id, value]) => {
           const item = /** @type {ReadingPosition} */ (value);
           return id.length <= 1024 && item?.owner === owner && item.sessionId === id
             && Number.isFinite(item.scrollTop) && item.scrollTop >= 0
@@ -109,10 +124,13 @@
       const data = read(snapshot.owner);
       data[snapshot.sessionId] = snapshot;
       const entries = [[snapshot.sessionId, snapshot], ...Object.entries(data).filter(([id]) => id !== snapshot.sessionId).sort((a, b) => b[1].updatedAt - a[1].updatedAt).slice(0, 19)];
-      try { options.storage.setItem(`codexWebReading:${snapshot.owner}`, JSON.stringify(Object.fromEntries(entries))); } catch { /* Reading remains usable without local persistence. */ }
+      cachedPositions = Object.fromEntries(entries);
+      cachedOwner = snapshot.owner;
+      cachedRaw = JSON.stringify(cachedPositions);
+      try { options.storage.setItem(`codexWebReading:${snapshot.owner}`, cachedRaw); } catch { /* Reading remains usable without local persistence. */ }
     }
-    function remember() {
-      const snapshot = capture();
+    /** @param {ReadingPosition} [snapshot] */
+    function remember(snapshot = capture()) {
       if (!snapshot.anchors.length || !snapshot.owner) return;
       if (pending && pending.owner !== snapshot.owner) flush();
       pending = snapshot;
@@ -122,11 +140,12 @@
       currentScope();
       const owner = options.getOwner(), sessionId = options.getSessionId();
       const snapshot = pending?.owner === owner && pending.sessionId === sessionId ? pending : read(owner)[sessionId];
-      return snapshot ? { ...snapshot, revision } : null;
+      return snapshot ? { ...snapshot, anchors: snapshot.anchors.map(anchor => ({ ...anchor })), revision } : null;
     }
     function clear() {
       if (timer) clearTimeout(timer);
       timer = null; pending = null; revision++; restoration++;
+      cachedOwner = cachedRaw = ''; cachedPositions = {};
       try { options.storage.removeItem(`codexWebReading:${options.getOwner()}`); } catch { /* Logout must remain possible. */ }
     }
     return { capture, restore, input, scrolled, isCurrent, remember, flush, saved, clear };

@@ -6,13 +6,13 @@
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   padding: 12px;
-}
 
-.app-settings-page {
   display: grid;
   gap: 0;
   align-content: start;
 }
+
+
 
 .app-settings-page > .settings-section {
   gap: 12px;

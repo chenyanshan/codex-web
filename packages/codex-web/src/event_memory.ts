@@ -10,8 +10,23 @@ const MAX_RAW_BYTES = 16 * 1024;
 const TRUNCATION_MARKER = '\n...[truncated]...\n';
 const STREAM_KEYS = ['output', 'stdout', 'stderr'] as const;
 
+const eventByteSizes = new WeakMap<object, number>();
+const deltaMetrics = new WeakMap<object, { bytes: number; first: number; last: number }>();
+function deltaSize(event: Extract<CodexWebEvent, {type: 'assistant.delta'}>) {
+  let metrics = deltaMetrics.get(event);
+  if (!metrics) {
+    const value = event.delta ?? '';
+    metrics = { bytes: Buffer.byteLength(JSON.stringify(value)) - 2, first: value.charCodeAt(0), last: value.charCodeAt(value.length - 1) };
+    deltaMetrics.set(event, metrics);
+  }
+  return metrics;
+}
+
+/** Events are immutable after retention; merged events receive a new object. */
 export function retainedEventSize(event: CodexWebEvent): number {
-  return Buffer.byteLength(JSON.stringify(event));
+  let bytes = eventByteSizes.get(event);
+  if (bytes === undefined) { bytes = Buffer.byteLength(JSON.stringify(event)); eventByteSizes.set(event, bytes); }
+  return bytes;
 }
 
 export function boundEventForRetention(event: CodexWebEvent): CodexWebEvent {
@@ -311,7 +326,7 @@ function boundUnknown(value: unknown, depth: number): unknown {
   return result;
 }
 
-function sliceUtf8ByBytes(value: string, maxBytes: number, fromEnd: boolean): string {
+export function sliceUtf8ByBytes(value: string, maxBytes: number, fromEnd: boolean): string {
   if (maxBytes <= 0) {
     return '';
   }
@@ -326,5 +341,40 @@ function sliceUtf8ByBytes(value: string, maxBytes: number, fromEnd: boolean): st
       high = length - 1;
     }
   }
+  const boundary = fromEnd ? value.length - low : low;
+  if (boundary > 0 && boundary < value.length && /[\uD800-\uDBFF]/.test(value[boundary - 1]!) && /[\uDC00-\uDFFF]/.test(value[boundary]!)) low--;
   return fromEnd ? value.slice(value.length - low) : value.slice(0, low);
+}
+
+/** Combine adjacent unsent updates only. Never cross an ordering or identity boundary. */
+export function coalesceLiveEvent(previous: CodexWebEvent, incoming: CodexWebEvent): CodexWebEvent | null {
+  if (previous.turnId !== incoming.turnId || ('threadId' in previous ? previous.threadId : undefined) !== ('threadId' in incoming ? incoming.threadId : undefined)
+    || previous.timeline?.generation !== incoming.timeline?.generation || previous.timeline?.id !== incoming.timeline?.id) return null;
+  if (previous.type === 'turn.activity' && incoming.type === 'turn.activity') return incoming;
+  if (previous.type === 'assistant.delta' && incoming.type === 'assistant.delta'
+    && Boolean(previous.itemId) && previous.itemId === incoming.itemId && previous.phase === incoming.phase
+    && previous.eventType === 'delta' && incoming.eventType === 'delta'
+    && typeof previous.delta === 'string' && typeof incoming.delta === 'string') {
+    const before = deltaSize(previous), next = deltaSize(incoming);
+    // Joining two escaped lone surrogates turns twelve JSON bytes into four UTF-8 bytes.
+    const joinedPair = before.last >= 0xD800 && before.last <= 0xDBFF && next.first >= 0xDC00 && next.first <= 0xDFFF ? 8 : 0;
+    const merged = { ...incoming, delta: previous.delta + incoming.delta };
+    deltaMetrics.set(merged, { bytes: before.bytes + next.bytes - joinedPair, first: previous.delta ? before.first : next.first, last: incoming.delta ? next.last : before.last });
+    eventByteSizes.set(merged, retainedEventSize(incoming) + before.bytes - joinedPair);
+    return merged;
+  }
+  if (previous.type === 'batch.updated' && incoming.type === 'batch.updated' && previous.batchId === incoming.batchId) {
+    const summary = { ...previous.summary, ...incoming.summary };
+    for (const key of STREAM_KEYS) {
+      const delta = `${key}Delta`;
+      if (typeof incoming.summary[key] === 'string') { delete summary[delta]; }
+      else if (typeof incoming.summary[delta] === 'string') {
+        if (typeof previous.summary[key] === 'string') {
+          summary[key] = previous.summary[key] + incoming.summary[delta]; delete summary[delta];
+        } else summary[delta] = String(previous.summary[delta] ?? '') + incoming.summary[delta];
+      }
+    }
+    return { ...incoming, summary };
+  }
+  return null;
 }

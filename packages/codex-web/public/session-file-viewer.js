@@ -3,6 +3,7 @@ Object.assign((globalThis.CodexWebOptionalCopy ||= {})['zh-CN'] ||= {}, {
   "This file is too large to preview.": "文件过大，请下载后查看。",
   "Preview truncated. Download the complete file.": "预览已截断，请下载完整文件。",
   "File not loaded.": "文件尚未加载。",
+  "Copy text": "复制文本", "Copy path": "复制路径",
   "File preview": "文件预览",
   "Loading file...": "正在加载文件...",
   "File unavailable. Check the path and session access.": "无法访问文件，请检查路径和会话权限。",
@@ -209,8 +210,8 @@ Object.assign((globalThis.CodexWebOptionalCopy ||= {})['zh-CN'] ||= {}, {
 
   function createRenderer(context) {
     const { localizeFragment, localizeElement, state, fileNameFromPath, t, sessionActivityState, escapeAttribute, escapeHtml, formatAttachmentSize, renderMarkdown,
-      apiFetch, loadIsCurrent, getOwner, isShareContext, render, onAuthError, listen } = context;
-    let fullDownload, downloadFrame, downloadObjectUrl, downloadObjectUrlTimer;
+      apiFetch, copyTextToClipboard, loadIsCurrent, getOwner, isShareContext, render, onAuthError, listen } = context;
+    let fullDownload, downloadFrame, downloadObjectUrl, downloadObjectUrlTimer, documentCache;
 function renderDownloadButtonIcon() {
   return globalScope.CodexWebUi.icon('download', { className: 'button-icon button-icon-download' });
 }
@@ -254,10 +255,12 @@ function renderSessionFileViewerContent(file = state.currentSessionFile) {
           <div class="page-title" data-i18n-skip title="${escapeAttribute(title)}">${escapeHtml(title)}</div>
           ${activityLabel ? `<span class="session-file-activity" data-state="${escapeAttribute(activityState)}">${escapeHtml(t(activityLabel))}</span>` : ''}
         </div>
+
         ${canDownload
           ? `<a class="ghost page-nav-action session-file-download" id="session-file-download" href="${escapeAttribute(state.currentSessionFileObjectUrl)}" download="${escapeAttribute(title)}" aria-label="Download" title="Download">${renderDownloadButtonIcon()}</a>`
           : `<button class="ghost page-nav-action session-file-download" type="button" aria-label="Download" title="Download" disabled>${renderDownloadButtonIcon()}</button>`}
       </div>
+      <div class="session-file-copy-actions">${file && ['text', 'markdown'].includes(file.kind) ? `<button class="ghost compact-button" type="button" id="copy-session-file-text"${state.currentSessionFileLoading || state.currentSessionFileError ? ' disabled' : ''}>${escapeHtml(t('Copy text'))}</button><button class="ghost compact-button" type="button" id="copy-session-file-path">${escapeHtml(t('Copy path'))}</button>` : ''}</div>
     </header>
     <main class="session-file-viewer">
       ${fullDownloadPrompt ? renderFullDownloadPanel(file, fullDownloadPrompt) : ''}
@@ -301,6 +304,14 @@ function renderFullDownloadPanel(file, prompt) {
 }
 
 function renderSessionFileDocument(file) {
+  if (!['text', 'markdown', 'html'].includes(file.kind)) return renderFileDocument(file);
+  const content = state.currentSessionFileContent || '', owner = getOwner?.();
+  if (documentCache && documentCache.id === file.id && documentCache.name === file.name && documentCache.kind === file.kind && documentCache.owner === owner && documentCache.content === content) return documentCache.html;
+  const html = renderFileDocument(file);
+  documentCache = { id: file.id, name: file.name, kind: file.kind, owner, content, html };
+  return html;
+}
+function renderFileDocument(file) {
   if (file.kind === 'html') {
     return `<iframe class="session-file-frame session-file-html" title="${escapeAttribute(file.name || t('File'))}" sandbox="" referrerpolicy="no-referrer" srcdoc="${escapeAttribute(sandboxedSessionFileHtml(state.currentSessionFileContent || ''))}"></iframe>`;
   }
@@ -435,6 +446,7 @@ async function fetchFile(url, token, signal, range) {
 }
 
 function completePreview(blob, content) {
+  revokeSessionFileObjectUrl();
   state.currentSessionFileBlob = blob;
   state.currentSessionFileObjectUrl = createSessionFileObjectUrl(blob);
   state.currentSessionFileContent = content;
@@ -540,6 +552,14 @@ function updateDownloadFeedback() {
 }
 
 function bindFullDownload() {
+  for (const kind of ['text', 'path']) {
+    const control = document.querySelector(`#copy-session-file-${kind}`);
+    if (control) listen(control, 'click', async event => {
+    const owner = getOwner(), button = event.currentTarget;
+    const value = kind === 'text' ? state.currentSessionFileContent : state.currentSessionFilePath;
+    if (await copyTextToClipboard(value || '') && owner === getOwner()) button.textContent = t('Copied');
+    });
+  }
   const button = document.querySelector('#download-full-session-file');
   if (!button || !state.currentSessionFile) return;
   const owner = captureFileOwner(state.currentSessionFile);
@@ -552,6 +572,10 @@ function bindFullDownload() {
 }
 
 function discardFullDownload() {
+  documentCache = null;
+  if (downloadObjectUrl) URL.revokeObjectURL(downloadObjectUrl);
+  downloadObjectUrl = '';
+  clearTimeout(downloadObjectUrlTimer);
   const previous = fullDownload;
   fullDownload = null;
   previous?.controller?.abort();
@@ -781,6 +805,7 @@ function createSessionFileObjectUrl(blob) {
 }
 
 function revokeSessionFileObjectUrl() {
+  documentCache = null;
   const objectUrl = state.currentSessionFileObjectUrl;
   state.currentSessionFileObjectUrl = '';
   if (!objectUrl || typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') {

@@ -435,6 +435,7 @@ export class CodexWebRuntime {
   private replacingProvider = false;
 
   private readonly canonicalTimeline: CanonicalTimelineStore;
+  getTimelineGeneration(sessionId: string): string | undefined { return this.canonicalTimeline.generation(sessionId); }
   getTimelineCheckpoint(sessionId: string): TimelineCheckpoint { return this.canonicalTimeline.checkpoint(sessionId); }
 
   private readonly timelineStore: CodexWebSessionTimelineStore | null;
@@ -507,7 +508,10 @@ export class CodexWebRuntime {
     this.client.on?.('user_input_request', this.onUserInput);
     this.client.on?.('user_input_updated', this.onUserInput);
     this.eventBus = eventBus;
-    this.unsubscribeTimelineEpochReset = eventBus.subscribeToReset(() => this.coldHistory.cancelAllWaiting(invalidatedHistoryRead()));
+    this.unsubscribeTimelineEpochReset = eventBus.subscribeToReset(() => {
+      this.coldHistory.cancelAllWaiting(invalidatedHistoryRead());
+      for (const turnId of this.activityEmissions.keys()) this.clearActivityEmission(turnId);
+    });
     this.defaultCwd = defaultCwd;
     this.settingsStore = settingsStore ?? null;
     this.timelineStore = timelineStore ?? null;
@@ -605,8 +609,32 @@ export class CodexWebRuntime {
     }
   }
 
+  private readonly activityEmissions = new Map<string, { key: string; at: number; revision: number; timer?: ReturnType<typeof setTimeout>; pending?: TurnActivitySnapshot }>();
+  private clearActivityEmission(turnId: string): void {
+    const prior = this.activityEmissions.get(turnId);
+    if (prior?.timer) clearTimeout(prior.timer);
+    this.activityEmissions.delete(turnId);
+  }
   private readonly onTurnActivity = (activity: TurnActivitySnapshot): void => {
-    if (this.stopping) return;
+    if (this.stopping || this.terminalTurns.has(activity.turnId)) return;
+    const key = JSON.stringify([activity.health, activity.observation, activity.compaction, activity.plan,
+      activity.tools.map(({ itemId, kind, status }) => [itemId, kind, status]),
+      activity.agents.map(({ threadId, status }) => [threadId, status])]);
+    const prior = this.activityEmissions.get(activity.turnId);
+    if (prior && activity.revision <= Math.max(prior.revision, prior.pending?.revision ?? 0)) return;
+    if (prior?.key === key && Date.now() - prior.at < 250) {
+      prior.pending = activity;
+      if (!prior.timer) prior.timer = setTimeout(() => {
+        prior.timer = undefined;
+        const latest = prior.pending; prior.pending = undefined;
+        if (latest) this.onTurnActivity(latest);
+      }, 250 - (Date.now() - prior.at));
+      prior.timer.unref();
+      return;
+    }
+    this.clearActivityEmission(activity.turnId);
+    this.activityEmissions.set(activity.turnId, { key, at: Date.now(), revision: activity.revision });
+    while (this.activityEmissions.size > 200) this.clearActivityEmission(this.activityEmissions.keys().next().value!);
     this.eventBus.append(activity.turnId, { id: crypto.randomUUID(), type: 'turn.activity',
       threadId: activity.threadId, turnId: activity.turnId, activity });
   };
@@ -719,6 +747,7 @@ export class CodexWebRuntime {
     this.workSummaries.clear();
     this.finalAnswerItemIds.clear();
     this.terminalTurns.clear();
+    for (const turnId of this.activityEmissions.keys()) this.clearActivityEmission(turnId);
     this.canonicalTimeline.close();
   }
 
@@ -1934,13 +1963,13 @@ export class CodexWebRuntime {
     requestedEpoch?: string | null,
   ) {
     const replay = this.eventBus.replay(turnId, afterId, requestedEpoch);
-    if (replay.snapshotComplete && this.getTurnEventSnapshot(turnId).length !== this.eventBus.snapshot(turnId).length) {
-      replay.snapshotComplete = false;
-    }
-    return replay;
+    const snapshot = this.getTurnEventSnapshot(turnId);
+    if (replay.snapshotComplete && snapshot.length !== this.eventBus.snapshot(turnId).length) replay.snapshotComplete = false;
+    return { ...replay, snapshot };
   }
 
   getTurnEventSnapshot(turnId: string) {
+    this.canonicalTimeline.flush();
     const sessionId = this.turnToThread.get(turnId);
     return this.eventBus.snapshot(turnId).flatMap(entry => {
       if (!sessionId || !entry.event.timeline) return [entry];
@@ -2153,14 +2182,16 @@ export class CodexWebRuntime {
         }
         if (event.type === 'assistant.delta' || event.type === 'assistant.final') {
           const phase = event.phase ?? (event.type === 'assistant.final' ? 'final_answer' : 'commentary');
-          const message = this.canonicalTimeline.upsert(businessThreadId, {
+          const message = this.canonicalTimeline[event.type === 'assistant.delta' && event.eventType !== 'completed' ? 'upsertDelta' : 'upsert'](businessThreadId, {
             id: event.itemId ?? `assistant_${turnId}_${phase}`, kind: 'message', role: 'assistant', label: 'Assistant',
             meta: phase === 'final_answer' ? 'final' : phase, text: event.text, turnId,
             itemId: event.itemId, phase, lifecycle: event.type === 'assistant.final' ? 'completed' : event.eventType ?? 'delta',
           });
           event.timeline = message.timeline;
         }
-        event.timelineCheckpoint = this.canonicalTimeline.checkpoint(businessThreadId);
+        event.timelineCheckpoint = event.type === 'assistant.delta' && event.timeline
+          ? { generation: event.timeline.generation, revision: event.timeline.revision }
+          : this.canonicalTimeline.checkpoint(businessThreadId);
       }
     } catch (cause) {
       if (event.type !== 'turn.observation_interrupted') {
@@ -2170,6 +2201,7 @@ export class CodexWebRuntime {
     }
     this.eventBus.append(turnId, event);
     if (event.type === 'turn.completed' || event.type === 'turn.failed') {
+      this.clearActivityEmission(turnId);
       this.terminalTurns.add(turnId);
       const threadId = this.turnToThread.get(turnId);
       if (threadId) {

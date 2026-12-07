@@ -187,6 +187,8 @@ export function readIdentitySnapshot(store: { readState(): Promise<CodexWebIdent
 }
 
 export class FileIdentityStore {
+  private authorizationVersion = 0;
+  get authorizationRevision(): number { return this.authorizationVersion; }
   private readonly identityPath: string;
 
   private readonly snapshotCache: FileVersionCache<CodexWebIdentityState>;
@@ -692,6 +694,7 @@ export class FileIdentityStore {
     try {
       await fs.writeFile(tempPath, payload, { mode: 0o600 });
       await fs.rename(tempPath, this.identityPath);
+      this.authorizationVersion++;
       identitySnapshotVersions.set(state, crypto.createHash('sha256').update(payload).digest('hex'));
       await fs.chmod(this.identityPath, 0o600).catch(() => {});
       this.snapshotCache.invalidate();

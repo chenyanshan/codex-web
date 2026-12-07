@@ -10,3 +10,7 @@
 .user-input-question :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 .user-input-option-description { margin: 6px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
+
+@media (max-width: 760px) {
+  .user-input-question :is(input, textarea, select) { font-size: 16px; }
+}

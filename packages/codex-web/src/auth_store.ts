@@ -50,6 +50,8 @@ export interface PasswordHashRecord {
 }
 
 export class AuthStore {
+  private authorizationVersion = 0;
+  get authorizationRevision(): number { return this.authorizationVersion; }
   private readonly authPath: string;
 
   private tokenSnapshot: { version: string; sessions: Map<string, AuthSession>; configured: boolean } | null = null;
@@ -254,6 +256,7 @@ export class AuthStore {
       await fs.writeFile(tempPath, `${payload}\n`, { mode: 0o600 });
       await fs.chmod(tempPath, 0o600).catch(() => {});
       await fs.rename(tempPath, this.authPath);
+      this.authorizationVersion++;
       await fs.chmod(this.authPath, 0o600).catch(() => {});
       // Backup is for explicit operator recovery only: automatic rollback could resurrect credentials.
       const backupTemp = `${tempPath}.backup`;

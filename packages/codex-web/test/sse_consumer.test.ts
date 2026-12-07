@@ -172,3 +172,23 @@ test('abort wakes a scheduled yield without waiting for its timer or reading mor
   assert.equal(listeners, 0);
   assert.equal(released, true);
 });
+
+test('idle network waits do not exhaust the CPU budget but buffered bursts still yield', async () => {
+  let now = 0, yields = 0, read = 0, frames = 0;
+  const consume = await consumer({ Date: { now: () => now },
+    setTimeout: callback => { yields++; return setTimeout(callback, 0); } });
+  const body = { getReader: () => ({
+    read: async () => {
+      read++;
+      if (read === 1) { now += 1000; return { value: encoder.encode('data: idle\n\n'), done: false }; }
+      if (read === 2) {
+        assert.equal(yields, 0, 'network idle time is not CPU work');
+        return { value: encoder.encode('data: burst\n\n'.repeat(100)), done: false };
+      }
+      return { done: true };
+    }, cancel: async () => {}, releaseLock() {},
+  }) };
+  await consume(body, () => { frames++; });
+  assert.equal(frames, 101);
+  assert.ok(yields >= 3, 'ready output keeps a shared cooperative work budget');
+});

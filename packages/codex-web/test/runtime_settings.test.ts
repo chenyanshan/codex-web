@@ -100,3 +100,23 @@ test('MCP reload has a 30-second deadline and only the next explicit click retri
   assert.ok(connectionUpdates.length > 0);
   assert.ok(connectionUpdates.every(path => path === 'api:/api/runtime/status'));
 });
+
+test('maintenance scheduling works on LAN HTTP without randomUUID, including timestamp fallback', async () => {
+  for (const crypto of [{ getRandomValues: (bytes: Uint8Array) => bytes.fill(13) }, undefined]) {
+    const created: FixtureElement[] = [], posts: any[] = [];
+    const context: any = { crypto, document: { documentElement: { lang: 'en' }, createElement: () => { const node = new FixtureElement(); created.push(node); return node; } }, sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} } };
+    vm.runInNewContext(await readFile(new URL('../public/runtime-settings.js', import.meta.url), 'utf8'), context);
+    context.CodexWebRuntimeSettings.mountRuntimeSettings(fixtureRoot().root, {
+      identityKey: 'lan', reloadOwner: {}, apiFetch: async (_path: string, options: any) => {
+        if (options?.method === 'POST') { posts.push(options.body); return { operation: options.body }; }
+        return { installedVersion: '1.0' };
+      },
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    const apply = created.filter(node => node.textContent === 'Apply installed when idle' && !node.disabled).at(-1)!;
+    assert.ok(apply); await apply.click!();
+    assert.equal(posts.length, 1); assert.equal(posts[0].kind, 'apply_installed');
+    if (!crypto) assert.match(posts[0].id, /^maintenance-/);
+    if (crypto) assert.equal(posts[0].id, '0d'.repeat(16));
+  }
+});

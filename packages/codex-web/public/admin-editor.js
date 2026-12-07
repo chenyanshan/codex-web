@@ -42,7 +42,9 @@
     /** @param {string} kind @param {string} id */
     function discard(kind, id) { if (!writes.has(key(kind, id))) drafts.delete(key(kind, id)); }
     function clear() { drafts.clear(); writes.clear(); }
-    return { get, edit, begin, discard, clear };
+    /** Read without creating a draft for an untouched row. @param {string} kind @param {string} id */
+    function peek(kind, id) { return drafts.get(key(kind, id)); }
+    return { get, peek, edit, begin, discard, clear };
   }
   /** @param {any} context */
   function createWriter(context) {

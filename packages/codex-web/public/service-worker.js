@@ -142,14 +142,10 @@ async function isBuildCacheComplete(cacheName, buildId) {
 
 async function fillMissingCurrentCriticalAssets() {
   const cache = await caches.open(STATIC_CACHE);
-  const missing = [];
-  for (const asset of CRITICAL_STATIC_ASSETS) {
-    if (!await cache.match(asset)) {
-      missing.push(asset);
-    }
-  }
+  const matches = await Promise.all(CRITICAL_STATIC_ASSETS.map(asset => cache.match(asset)));
+  const missing = CRITICAL_STATIC_ASSETS.filter((_asset, index) => !matches[index]);
   if (missing.length) {
-    await Promise.allSettled(missing.map((asset) => cache.add(asset)));
+    await Promise.allSettled(missing.map((asset) => cacheCurrentAsset(cache, asset)));
   }
 }
 
@@ -188,10 +184,27 @@ async function matchBestAppShell() {
   return caches.match(APP_SHELL_URL, { cacheName: STATIC_CACHE });
 }
 
+async function shellMatchesBuild(response) {
+  try {
+    const html = await response.clone().text();
+    const assets = [...html.matchAll(/<(?:script|link)\b[^>]*(?:src|href)="([^"<>]+)"[^>]*>/giu)]
+      .map(([, src]) => new URL(src, self.location.origin))
+      .filter(url => /\.(?:js|css)$/iu.test(url.pathname));
+    return assets.some(url => /\.js$/iu.test(url.pathname)) && assets.every(url =>
+      url.origin === self.location.origin && url.searchParams.get('v') === BUILD_ID);
+  } catch { return false; }
+}
+
+async function cacheCurrentAsset(cache, asset) {
+  if (asset !== APP_SHELL_URL) return cache.add(asset);
+  const response = await fetch(asset, { cache: 'no-cache' });
+  if (response.ok && await shellMatchesBuild(response)) await cache.put(APP_SHELL_URL, response);
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(STATIC_CACHE).then((cache) => Promise.allSettled(
-      CRITICAL_STATIC_ASSETS.map((asset) => cache.add(asset)),
+      CRITICAL_STATIC_ASSETS.map((asset) => cacheCurrentAsset(cache, asset)),
     )),
   );
   self.skipWaiting();
@@ -215,7 +228,7 @@ self.addEventListener('fetch', (event) => {
     && (url.pathname === '/' || url.pathname === '/index.html' || /^\/share\/[^/]+$/u.test(url.pathname));
   if (isAppShellNavigation) {
     const networkResponse = fetch(request).then(async (response) => {
-      if (response.ok) {
+      if (response.ok && await shellMatchesBuild(response)) {
         const cache = await caches.open(STATIC_CACHE);
         await cache.put(APP_SHELL_URL, response.clone());
         await fillMissingCurrentCriticalAssets();

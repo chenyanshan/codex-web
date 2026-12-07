@@ -97,7 +97,8 @@ test('a built worker requires its bundled script and retains the previous page d
     listeners, cacheContents, deletedCaches, precached,
     precacheFailuresRemaining: new Map([[bundleUrl, 2]]),
   });
-  context.fetch = async () => { throw new Error('offline navigation'); };
+  const precacheFetch = context.fetch;
+  context.fetch = async request => { if (typeof request === 'string') return precacheFetch(request); throw new Error('offline navigation'); };
   vm.runInNewContext(worker, context);
   const install = listeners.get('install');
   const activate = listeners.get('activate');
@@ -233,7 +234,7 @@ test('an incomplete update retries missing critical assets and promotes the curr
   const response = await dispatchFetch(fetchListener, 'https://codex.test/', 'navigate');
 
   assert.ok(deletedCaches.includes(previousCache));
-  assert.equal(await (response as Response).text(), 'asset');
+  assert.equal(await (response as Response).text(), `<script src="/app.js?v=${buildId}"></script>`);
 });
 
 function createServiceWorkerContext({
@@ -325,10 +326,11 @@ function createServiceWorkerContext({
     },
     fetch: async (request: string | { url: string }) => {
       networkRequests.push(absoluteUrl(request));
+      if (request === '/') precached.push('/');
       if (fetchFailure) {
         throw fetchFailure;
       }
-      return new Response('asset', { status: 200 });
+      return new Response(request === '/' ? `<script src="/app.js?v=${buildId}"></script>` : 'asset', { status: 200 });
     },
   };
 }
@@ -363,3 +365,28 @@ async function dispatchLifecycle(listener: (event: any) => void): Promise<void> 
   });
   await Promise.all(pending);
 }
+
+test('mixed-build navigation and installation cannot overwrite the current shell or prune fallback caches', async () => {
+  const source = await readFile(serviceWorkerUrl, 'utf8');
+  const current = `codex-web-static-${buildId}`;
+  const valid = `<script src="/app.js?v=${buildId}"></script><link href="/styles.css?v=${buildId}" rel="stylesheet">`;
+  for (const incoming of [valid.replaceAll(buildId, 'future'), valid.replace('/styles.css?v=' + buildId, '/styles.css?v=other'), '<html>proxy error</html>']) {
+    const listeners = new Map<string, (event: any) => void>(), writes: string[] = [], deleted: string[] = [];
+    const contents = new Map([[current, new Map([['https://codex.test/', new Response(valid)]])], ['codex-web-static-fallback', new Map<string, Response>()]]);
+    const context = createServiceWorkerContext({ listeners, cacheWrites: writes, cacheContents: contents, deletedCaches: deleted });
+    context.fetch = async () => new Response(incoming);
+    vm.runInNewContext(source, context);
+    await dispatchLifecycle(listeners.get('install')!);
+    const response = await dispatchFetch(listeners.get('fetch')!, 'https://codex.test/', 'navigate') as Response;
+    assert.equal(await response.text(), valid);
+    assert.equal(await contents.get(current)!.get('https://codex.test/')!.clone().text(), valid);
+    assert.deepEqual(writes, []);
+    assert.deepEqual(deleted, []);
+  }
+  const listeners = new Map<string, (event: any) => void>(), writes: string[] = [];
+  const context = createServiceWorkerContext({ listeners, cacheWrites: writes });
+  context.fetch = async () => new Response(valid);
+  vm.runInNewContext(source, context);
+  await dispatchFetch(listeners.get('fetch')!, 'https://codex.test/', 'navigate');
+  assert.ok(writes.includes('https://codex.test/'), 'matching builds still update the shell');
+});

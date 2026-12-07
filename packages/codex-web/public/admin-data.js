@@ -60,7 +60,10 @@
         if (name === 'settings') state.admin.settings = payload?.settings || null;
         else if (name === 'sessions') {
           const items = normalizeItems(payload);
-          state.admin.sessions = cursor ? [...state.admin.sessions, ...items.filter((/** @type {any} */ item) => !state.admin.sessions.some((/** @type {any} */ old) => old.id === item.id))] : items;
+          const seen = new Set();
+          state.admin.sessions = (cursor ? state.admin.sessions.concat(items) : items).filter((/** @type {any} */ item) => {
+            if (seen.has(item.id)) return false; seen.add(item.id); return true;
+          });
           state.admin.sessionsPage = cursor ? Math.floor(Math.max(0, state.admin.sessions.length - items.length) / 30) : 0;
           state.admin.sessionsNextCursor = payload?.nextCursor || null;
           state.admin.sessionsHasMore = payload?.hasMore === true;

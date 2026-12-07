@@ -7,6 +7,7 @@ import type { CodexWebUserSession, FileIdentityStore } from './identity_store.js
 const DIGEST = 'sha256';
 
 interface LegacyAuthLike {
+  readonly authorizationRevision?: string | number;
   diagnostics?(): Record<string, unknown>;
   isConfigured(): Promise<boolean>;
   login(args: {
@@ -23,6 +24,7 @@ interface LegacyAuthLike {
 }
 
 interface IdentityStoreLike {
+  readonly authorizationRevision?: number;
   readState(): ReturnType<FileIdentityStore['readState']>;
   readSnapshot?(): ReturnType<FileIdentityStore['readSnapshot']>;
   setMultiUserEnabled?(enabled: boolean): ReturnType<FileIdentityStore['setMultiUserEnabled']>;
@@ -58,6 +60,11 @@ export class HybridAuthStore {
   }) {
     this.legacyAuth = legacyAuth;
     this.identityStore = identityStore;
+  }
+
+  get authorizationRevision(): string | undefined {
+    const auth = this.legacyAuth.authorizationRevision, identity = this.identityStore.authorizationRevision;
+    return auth === undefined || identity === undefined ? undefined : `${auth}:${identity}`;
   }
 
   diagnostics(): Record<string, unknown> { return this.legacyAuth.diagnostics?.() ?? {}; }

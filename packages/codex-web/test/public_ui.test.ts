@@ -6075,6 +6075,8 @@ test('changing message font size preserves the reading offset when no message an
 
   let fontApplied = false;
   const timeline = {
+    addEventListener() {},
+    removeEventListener() {},
     getAttribute: (name) => name === 'data-session-id' ? String(api.state.sessionId || '') : null,
     getBoundingClientRect: () => ({ top: 0, bottom: 400, height: 400 }),
     querySelectorAll: () => [],
@@ -17168,18 +17170,18 @@ test('fresh matching terminal status frees approval capacity and preserves an ac
   assert.match(card(0), /is-resolved/u);
   assert.match(card(1), /is-expired[\s\S]*Check approval status/u);
   assert.match(card(2), /is-uncertain/u);
-  assert.match(card(32), /is-capacity/u);
+  assert.match(card(32), /is-pending/u);
 
   const status = (turnId, value, activeTurnId = null) => ({ ...session, activeTurnId, latestTurn: { id: turnId, status: value } });
   api.syncRuntimeStatusFromSession(status(approvals[0].turnId, 'completed'), { source: 'stale' });
-  assert.match(card(32), /is-capacity/u);
+  assert.match(card(32), /is-pending/u);
   summary = status('unrelated_turn', 'completed');
   await api.refreshCurrentSessionMetadata();
-  assert.match(card(32), /is-capacity/u);
+  assert.match(card(32), /is-pending/u);
   summary = status(approvals[2].turnId, 'inProgress', approvals[2].turnId);
   await api.refreshCurrentSessionMetadata();
   assert.match(card(2), /is-uncertain/u);
-  assert.match(card(32), /is-capacity/u);
+  assert.match(card(32), /is-pending/u);
 
   summary = status(approvals[0].turnId, 'completed');
   await api.refreshCurrentSessionMetadata();
@@ -20321,6 +20323,7 @@ async function loadAppHarness(overrides = {}) {
     __dispatchWindowEvent(type, event = {}) {
       windowListeners.get(type)?.({ type, ...event });
     },
+    CSS: { escape: value => String(value).replace(/[^a-zA-Z0-9_-]/gu, character => `\\${character.codePointAt(0).toString(16)} `) },
     screen: overrides.screen || {},
     navigator: {
       userAgent: 'Node test',
@@ -20413,6 +20416,8 @@ ${adminEditor}
 ${adminData}
 ${adminUi}
 globalThis.__codexWebTest = {
+  syncComposerStatusDisplay, syncComposerErrorDisplay, bindTimelineActionEvents, pruneRetainedWork,
+  beginRenderEventBindings, bindComposerStatusAction, syncComposerOffset, handleWindowResize,
   applyTurnStreamControl,
   createComposerSubmission,
   completeDeliveredSubmission,
@@ -21023,3 +21028,165 @@ for (const change of ['navigation', 'controller']) {
     assert.notEqual(api.state.lastTurnEventSequence, 99);
   });
 }
+
+test('composer status and error keep their nodes and one delegated listener across streaming frames', async () => {
+  const { api, context } = await loadAppHarness();
+  Object.assign(api.state, { authSession: { principal: { mode: 'single', isAdmin: true } }, sessionId: 'status', currentSession: { id: 'status' }, turnId: 'live',
+    pendingTurn: true, status: 'Working', error: 'Network & retry', workDetailsTurnId: 'live' });
+  api.state.batches.set('batch', { batchId: 'batch', turnId: 'live', batchKind: 'command' });
+  let writes = 0, listeners = 0;
+  const handlers = [];
+  context.document.addEventListener = (type, callback, options) => {
+    if (type === 'click') { listeners++; handlers.push({ callback, signal: options.signal }); }
+  };
+  const makeNode = (html, replace) => ({
+    get outerHTML() { return html; },
+    set outerHTML(value) { writes++; replace(makeNode(value, replace)); },
+    remove() { replace(null); },
+  });
+  let status = makeNode(api.renderComposerStatus(), node => { status = node; });
+  let error = null;
+  const form = { querySelector: selector => selector === '.composer-error' ? error : {},
+    insertBefore(node) { error = makeNode(node.outerHTML, next => { error = next; }); writes++; } };
+  const wrap = { querySelector: () => status };
+  context.document.querySelector = selector => selector === '.composer-wrap' ? wrap : selector === '#composer-form' ? form : null;
+  // The HTML template helper is orthogonal to this listener/identity regression.
+  vm.runInContext('htmlToElement = html => ({ outerHTML: html });', context);
+  api.beginRenderEventBindings(); api.bindComposerStatusAction();
+  api.syncComposerStatusDisplay(); api.syncComposerErrorDisplay();
+  const firstStatus = status, firstError = error, initialWrites = writes;
+  for (let frame = 0; frame < 200; frame++) {
+    api.syncComposerStatusDisplay(); api.syncComposerErrorDisplay();
+  }
+  assert.equal(status, firstStatus);
+  assert.equal(error, firstError);
+  assert.equal(writes, initialWrites);
+  assert.equal(listeners, 1);
+  assert.match(status.outerHTML, /›/u);
+  assert.doesNotMatch(status.outerHTML, /&#8250;/u);
+  api.state.error = 'Changed error'; api.syncComposerErrorDisplay();
+  assert.equal(writes, initialWrites + 1);
+  api.beginRenderEventBindings();
+  assert.equal(handlers[0].signal.aborted, true, 'full render releases the document delegate');
+});
+
+test('timeline delegation survives delta refresh bindings and routes every action from nested targets', async () => {
+  const source = await readFile(appUrl, 'utf8');
+  const calls = [];
+  const context = vm.createContext({ AbortController, document: {}, recordAction: (name, ...args) => calls.push([name, ...args]) });
+  const declaration = name => source.slice(source.indexOf(`function ${name}(`), source.indexOf('\nfunction ', source.indexOf(`function ${name}(`) + 1));
+  vm.runInContext(`let boundTimeline = null, timelineEventController = null;
+    ${declaration('beginTimelineEventBindings')}
+    ${declaration('listenTimeline')}
+    ${declaration('listenWithSignal')}
+    ${declaration('bindTimelineActionEvents')}
+    for (const name of ['resolveApproval', 'checkApprovalStatus', 'retrySubmission', 'cancelSubmission', 'loadFullMessage', 'openSessionFileByPath', 'openWorkDetails']) {
+      globalThis[name] = (...args) => recordAction(name, ...args);
+    }`, context);
+  const api = context;
+  let scans = 0;
+  const handlers = [];
+  let timeline = { querySelectorAll() { scans++; return []; }, contains: control => control.inside !== false,
+    addEventListener(type, callback, options) { handlers.push({ callback, signal: options.signal }); } };
+  context.document.querySelector = selector => selector === '#timeline' ? timeline : null;
+  for (let frame = 0; frame < 200; frame++) api.bindTimelineActionEvents({ reset: false });
+  assert.equal(scans, 0);
+  assert.equal(handlers.length, 1);
+  for (const attribute of ['data-approval-action', 'data-check-approval', 'data-submission-retry-id', 'data-submission-cancel-id', 'data-load-full-message', 'data-session-file-path', 'data-work-details-turn']) {
+    const control = { hasAttribute: name => name === attribute, getAttribute: () => 'value' };
+    handlers[0].callback({ target: { closest: () => control }, preventDefault() {} });
+  }
+  assert.deepEqual(calls.map(call => call[0]), ['resolveApproval', 'checkApprovalStatus', 'retrySubmission', 'cancelSubmission', 'loadFullMessage', 'openSessionFileByPath', 'openWorkDetails']);
+  for (const control of [{ disabled: true }, { inside: false }]) handlers[0].callback({ target: { closest: () => control } });
+  assert.equal(calls.length, 7);
+  timeline = { ...timeline };
+  api.bindTimelineActionEvents();
+  assert.equal(handlers.length, 2);
+  assert.equal(handlers[0].signal.aborted, true);
+});
+
+test('older completed work is bounded while active work, open details, pending approvals and messages survive', async () => {
+  const { api } = await loadAppHarness();
+  api.state.turnId = api.state.latestTurnId = 'live';
+  api.state.workDetailsOpen = true; api.state.workDetailsTurnId = 'inspected';
+  for (let index = 0; index < 240; index++) {
+    api.state.batches.set(`old_${index}`, { batchId: `old_${index}`, turnId: `turn_${index}`, status: 'completed', summary: { output: 'x'.repeat(40000) } });
+    api.state.approvals.set(`approval_${index}`, { turnId: `turn_${index}`, resolved: true });
+  }
+  for (const turnId of ['live', 'inspected']) api.state.batches.set(turnId, { batchId: turnId, turnId, status: 'running' });
+  api.state.approvals.set('pending', { turnId: 'old_pending', resolved: false });
+  const message = { id: 'message', kind: 'message', role: 'assistant', text: 'Authoritative text' };
+  api.state.timeline = [message, { id: 'legacy', kind: 'work', batches: [api.state.batches.get('old_0'), api.state.batches.get('live')] }];
+  api.pruneRetainedWork();
+  assert.ok(api.state.batches.size <= 120);
+  assert.ok([...api.state.batches.values()].reduce((total, batch) => total + (batch.summary?.output.length || 0) * 2, 0) <= 4 * 1024 * 1024);
+  assert.ok(api.state.batches.has('live') && api.state.batches.has('inspected'));
+  assert.ok(api.state.approvals.size <= 120 && api.state.approvals.has('pending'));
+  assert.equal(api.state.timeline[0], message);
+  assert.deepEqual(Array.from(api.state.timeline[1].batches, batch => batch.batchId), ['live']);
+});
+
+test('composer measurements reuse one observer and skip unchanged CSS writes', async () => {
+  const frames = [], observers = [], writes = [];
+  const { api, context } = await loadAppHarness({ requestAnimationFrame: callback => frames.push(callback) });
+  let measured = 0, disconnected = 0;
+  const composer = { getBoundingClientRect: () => { measured++; return { height: 240 }; } };
+  let header = { getBoundingClientRect: () => ({ height: 80 }) };
+  const ResizeObserver = class {
+    constructor(callback) { this.callback = callback; observers.push(this); }
+    observe() {}
+    disconnect() { disconnected++; }
+  };
+  context.ResizeObserver = context.window.ResizeObserver = ResizeObserver;
+  context.document.querySelector = selector => selector === '.composer-wrap' ? composer : selector === '.chat-topbar' ? header : null;
+  context.document.documentElement.style.setProperty = (key, value) => writes.push([key, value]);
+  api.syncComposerOffset(); while (frames.length) frames.shift()();
+  assert.equal(observers.length, 1); assert.equal(writes.length, 3);
+  for (let index = 0; index < 100; index++) api.syncComposerOffset();
+  assert.equal(frames.length, 0); assert.equal(measured, 1);
+  observers[0].callback();
+  assert.equal(writes.length, 3);
+  header = { ...header };
+  api.syncComposerOffset(); while (frames.length) frames.shift()();
+  assert.equal(observers.length, 2); assert.equal(disconnected, 1);
+  assert.equal(writes.length, 3);
+});
+
+test('resize bursts share a frame and only rebuild when the workspace mode changes', async () => {
+  const frames = [];
+  const { api, context } = await loadAppHarness({ viewportWidth: 1280, viewportHeight: 900, desktopPointer: true, requestAnimationFrame: callback => frames.push(callback) });
+  let renders = 0;
+  context.recordResizeRender = () => { renders++; };
+  vm.runInContext('renderedDesktopLayout = isDesktopLayout(); renderSessionFileWithScrollPreserved = () => { recordResizeRender(); renderedDesktopLayout = isDesktopLayout(); };', context);
+  context.window.innerWidth = 1300;
+  for (let index = 0; index < 100; index++) api.handleWindowResize();
+  assert.equal(frames.length, 1);
+  while (frames.length) frames.shift()();
+  assert.equal(renders, 0);
+  context.window.innerWidth = 390;
+  api.handleWindowResize(); while (frames.length) frames.shift()();
+  assert.equal(renders, 1);
+});
+
+test('admin observed content localizes once before entering its protected subtree', async () => {
+  const { api, context } = await loadAppHarness({ viewportWidth: 1280, viewportHeight: 844, desktopPointer: true });
+  Object.assign(api.state, { language: 'zh-CN', authSession: { principal: { isAdmin: true } } });
+  Object.assign(api.state.admin, { loaded: true, observedSession: { id: 'observed' } });
+  vm.runInContext(`renderChatContent = () => '<button title="Settings">Settings</button><p data-i18n-skip>Settings</p>';`, context);
+  const html = api.renderAdminConsole().innerHTML;
+  assert.match(html, /admin-observed-panel[^>]*data-i18n-skip><button title="设置">设置<\/button><p data-i18n-skip>Settings<\/p>/u);
+});
+
+test('confirmed approval decisions cannot deadlock a brand-new unsent approval', async () => {
+  let posts = 0;
+  const { api } = await loadAppHarness({ fetch: async () => { posts++; return { ok: true, status: 200, json: async () => ({}) }; } });
+  const session = { id: 'capacity_session', cwd: '/repo', settings: {} };
+  Object.assign(api.state, { token: 'token', authSession: { id: 'device', principal: { mode: 'single' } }, view: 'chat', currentSession: session, sessionId: session.id });
+  const approvals = Array.from({ length: 33 }, (_, index) => ({ id: `fresh_${index}`, approvalId: `fresh_${index}`, kind: 'approval', approvalKind: 'command', turnId: 'active', resolved: false, summary: { command: 'pwd' } }));
+  api.state.approvals = new Map(approvals.map(item => [item.approvalId, item]));
+  for (const item of approvals.slice(0, 32)) await api.resolveApproval(item.approvalId, 'accept');
+  assert.match(api.renderTimelineItem(approvals[32]), /is-pending/u);
+  assert.doesNotMatch(api.renderTimelineItem(approvals[32]), /Check approval status/u);
+  await api.resolveApproval(approvals[32].approvalId, 'accept');
+  assert.equal(posts, 33);
+});

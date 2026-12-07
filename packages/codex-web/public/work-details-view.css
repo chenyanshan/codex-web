@@ -233,6 +233,8 @@
 }
 
 .work-retained-reader button:disabled {
+  cursor: not-allowed;
+  background: var(--panel-2);
   opacity: 1;
   border-color: var(--border);
   color: var(--muted);
@@ -269,6 +271,8 @@
 .work-raw > summary { min-height: 44px; padding: 12px 0; color: var(--muted); font-size: 13px; cursor: pointer; }
 .work-diff { overflow-x: auto; border: 1px solid var(--border); border-radius: 6px; font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .work-diff-line {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 22px;
   display: grid;
   grid-template-columns: repeat(2, max(4ch, calc(var(--work-diff-number-width, 1ch) + 13px))) minmax(0, 1fr);
   min-width: max-content;

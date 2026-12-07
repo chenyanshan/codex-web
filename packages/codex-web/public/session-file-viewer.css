@@ -5,6 +5,8 @@
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   padding: 12px;
+
+  background: var(--panel);
 }
 
 .session-file-document {
@@ -15,9 +17,7 @@
   word-break: break-word;
 }
 
-.session-file-viewer {
-  background: var(--panel);
-}
+
 
 .page-nav-action .button-icon {
   width: 19px;
@@ -289,3 +289,10 @@
     font-size: 28px;
   }
 }
+
+@media (max-width: 760px) {
+  .session-file-document :is(th, td) { min-width: 80px; }
+}
+
+.session-file-copy-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.session-file-copy-actions:empty { display: none; }

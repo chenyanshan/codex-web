@@ -306,10 +306,9 @@
 .admin-row-more { position: relative; }
 
 .admin-row-secondary {
-  position: absolute;
+  position: fixed;
   z-index: 2;
-  inset-block-start: calc(100% + 4px);
-  inset-inline-end: 0;
+  inset: auto;
   width: max-content;
   max-width: min(240px, calc(100vw - 48px));
   padding: 6px;
@@ -799,10 +798,13 @@
 }
 
 @media (min-width: 980px) and (orientation: landscape) and (hover: hover) and (pointer: fine) {
+  .admin-console-page { display: flex; flex-direction: column; }
+
   .admin-layout {
     grid-template-columns: 200px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
-    height: calc(100dvh - 88px);
+    flex: 1;
+    min-height: 0;
     gap: 16px;
     align-items: stretch;
   }
@@ -860,3 +862,5 @@
   .admin-row-more summary,
   .admin-console-page .admin-record-actions .compact-button { padding-inline: 8px; }
 }
+
+.admin-metric-warning { color: var(--danger); font-weight: 600; }

@@ -57,7 +57,7 @@ test('real API client encodes answer once and HTTP question route accepts the an
       res.writeHead(result!.status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(result!.body));
     } catch (error) { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: String(error) })); }
   });
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
   t.after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
   const port = (server.address() as { port: number }).port;
   const context: any = { AbortController, setTimeout, clearTimeout, fetch: (url: string, options: RequestInit) => fetch(`http://127.0.0.1:${port}${url}`, options) };
@@ -69,4 +69,40 @@ test('real API client encodes answer once and HTTP question route accepts the an
   assert.deepEqual(wireBody, { answerSubmissionId: 'answer-http-id', answers });
   assert.equal(result.receipt.status, 'delivery_unknown'); assert.equal(sends, 1);
   assert.equal((await store.read('alice', 'session', 'answer-http-id'))?.status, 'delivery_unknown');
+});
+
+test('two existing tabs merge independent receipts and never POST the same request again', async () => {
+  const { createDelivery } = await api(); let saved = '', posts = 0;
+  const storage = { getItem: () => saved, setItem: (_key: string, value: string) => { saved = value; } };
+  const options = { identity: 'alice', sessionId: 'session', storage, randomUUID: () => `receipt-${posts}`, apiFetch: async (_path: string, options: any = {}) => { if (options.method === 'POST') posts++; return { receipt: { status: 'resolved' } }; } };
+  const first = createDelivery(options), second = createDelivery(options);
+  await first.submit(request, answers, true);
+  await second.submit({ ...request, requestId: 'another' }, answers, true);
+  first.draft({ ...request, requestId: 'draft' }, answers);
+  assert.equal(Object.values(JSON.parse(saved)).filter((entry: any) => entry.answerSubmissionId).length, 2);
+  await second.submit(request, answers, true);
+  assert.equal(posts, 2);
+  for (let i = 0; i < 45; i++) second.draft({ ...request, requestId: `draft-${i}` }, answers);
+  assert.equal(Object.keys(JSON.parse(saved)).length, 32);
+  assert.equal(Object.values(JSON.parse(saved)).filter((entry: any) => entry.answerSubmissionId).length, 2);
+  assert.equal(first.get('request').status, 'resolved');
+});
+
+test('model question and option text bypass UI translation and option descriptions remain separate', async () => {
+  const translated: string[] = [];
+  const elements: any[] = [];
+  const node = (tag = 'div'): any => {
+    const value = { tagName: tag.toUpperCase(), children: [] as any[], listeners: {} as any, textContent: '', value: '', append(...children: any[]) { this.children.push(...children); }, replaceChildren() { this.children = []; }, setAttribute() {}, addEventListener(type: string, callback: any) { this.listeners[type] = callback; } };
+    elements.push(value); return value;
+  };
+  const document: any = { documentElement: { lang: 'en' }, createElement: node, addEventListener() {}, defaultView: { addEventListener() {} } };
+  const container = { ...node(), ownerDocument: document };
+  const { createUserInputView } = await api({ AbortController, setTimeout: () => 1, clearTimeout() {} });
+  const ui = createUserInputView({ container, apiFetch: async () => ({}), getIdentity: () => 'alice', getSessionId: () => 's', storage: { getItem: () => '' }, t: (text: string) => { translated.push(text); return text === 'Settings' ? 'unexpected translation' : text; } });
+  ui.render([{ requestId: 'q', status: 'pending', questions: [{ id: 'q', question: 'Settings', options: [{ label: 'Settings', description: 'Detailed model explanation' }] }] }], { verified: true });
+  assert.equal(elements.find(element => element.tagName === 'LEGEND').textContent, 'Settings');
+  assert.equal(elements.filter(element => element.tagName === 'OPTION')[1].textContent, 'Settings');
+  assert.equal(translated.includes('Settings'), false);
+  const select = elements.find(element => element.tagName === 'SELECT'); select.value = 'Settings'; select.listeners.change();
+  assert.equal(elements.find(element => element.className === 'user-input-option-description').textContent, 'Detailed model explanation');
 });

@@ -196,3 +196,47 @@ test('ordering changes wholly outside retained tail invalidate old cursors while
     assert.equal(appendStore.reconcile('s', ['a','b','c'].map(id=>message(id))).checkpoint.generation, first.checkpoint.generation);
   } finally { appendStore.close(); }
 });
+
+test('one thousand deltas coalesce, while reads expose complete monotonic content', () => {
+  const store = new CanonicalTimelineStore();
+  const internal = store as any;
+  let writes = 0;
+  const persist = internal.persist.bind(store);
+  internal.persist = (...args: any[]) => { writes++; return persist(...args); };
+  try {
+    let last: any;
+    for (let i = 1; i <= 1000; i++) last = store.upsertDelta('s', { ...message('stream', 'x'.repeat(i)), lifecycle: 'delta' });
+    assert.equal(writes, 1, 'first delta is immediately durable; remaining text is buffered');
+    assert.equal(store.list('s')[0].text.length, 1000);
+    assert.equal(writes, 2);
+    assert.equal(store.list('s')[0].timeline?.version, last.timeline.version);
+    assert.equal(store.checkpoint('s').revision, last.timeline.revision);
+    assert.equal(internal.totalBytes, internal.db.prepare('SELECT SUM(bytes) AS bytes FROM messages').get().bytes);
+    for (const read of [() => store.find('s', last.id), () => store.projectionState('s'), () => store.checkpoint('s'), () => store.reconcile('s', [])]) {
+      store.upsertDelta('s', { ...message('stream', 'fresh'), lifecycle: 'delta' });
+      const before = writes; read(); assert.equal(writes, before + 1); assert.equal(store.list('s')[0].text, 'fresh');
+    }
+  } finally { store.close(); }
+});
+test('delta deadline and close flush writes; WAL permissions and secure deletion survive reopen', async () => {
+  const { statSync, existsSync } = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'canonical-wal-')), path = join(dir, 'timeline.sqlite');
+  let store = new CanonicalTimelineStore({ path });
+  try {
+    assert.equal((store as any).db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');
+    assert.equal((store as any).db.prepare('PRAGMA secure_delete').get().secure_delete, 1);
+    for (const suffix of ['', '-wal', '-shm']) if (existsSync(path + suffix)) assert.equal(statSync(path + suffix).mode & 0o777, 0o600);
+    store.upsertDelta('s', message('a', 'first'));
+    store.upsertDelta('s', message('a', 'timer'));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal((store as any).pending.size, 0);
+    store.upsertDelta('s', message('a', 'closed'));
+    store.close();
+    assert.equal(existsSync(path + '-wal'), false);
+    store = new CanonicalTimelineStore({ path });
+    assert.equal(store.list('s')[0].text, 'closed');
+    store.delete('s');
+    assert.equal((store as any).totalBytes, 0);
+    assert.equal(statSync(path + '-wal').size, 0, 'deleted text is not retained in the WAL');
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});

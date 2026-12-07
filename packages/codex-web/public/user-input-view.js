@@ -7,29 +7,40 @@
   }
   function createDelivery({ apiFetch, identity, sessionId, storage, signal, randomUUID = submissionIdentity }) {
     const key = (requestId) => JSON.stringify([identity, sessionId, requestId]);
-    function load() { try { const value = JSON.parse(storage?.getItem(STORE_KEY) || '{}'); return value && typeof value === 'object' && !Array.isArray(value) ? value : {}; } catch { return {}; } }
+    function load(strict = false) { try { const value = JSON.parse(storage?.getItem(STORE_KEY) || '{}'); if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('Invalid question drafts'); return value; } catch (error) { if (strict) throw error; return {}; } }
     const memory = load();
-    function save() {
-      const entries = Object.entries(memory).slice(-32);
-      const text = JSON.stringify(Object.fromEntries(entries));
-      if (text.length > 128 * 1024) throw Error('Question drafts are full');
+    function save(requestId) {
+      const id = key(requestId), latest = load(true), local = memory[id];
+      const receipt = latest[id]?.answerSubmissionId;
+      latest[id] = receipt && receipt !== local?.answerSubmissionId ? latest[id] : { ...latest[id], ...local };
+      const entries = Object.entries(latest).reverse().sort((a, b) => Number(Boolean(b[1].answerSubmissionId)) - Number(Boolean(a[1].answerSubmissionId)));
+      if (entries.slice(32).some(([, value]) => value.answerSubmissionId)) throw Error('Question drafts are full');
+      const retained = Object.fromEntries(entries.slice(0, 32));
+      const text = JSON.stringify(retained);
+      if (text.length > 128 * 1024 || !retained[id]) throw Error('Question drafts are full');
       storage?.setItem(STORE_KEY, text);
+      for (const name of Object.keys(memory)) delete memory[name];
+      Object.assign(memory, retained);
     }
     function draft(request, answers) {
       const previous = memory[key(request.requestId)] || {};
       const safe = {};
       for (const q of request.questions) if (!q.isSecret && answers[q.id]) safe[q.id] = answers[q.id];
       memory[key(request.requestId)] = { ...previous, answers: safe };
-      try { save(); return true; } catch { return false; }
+      try { save(request.requestId); return true; } catch { return false; }
     }
-    const get = (requestId) => memory[key(requestId)] || {};
+    const get = (requestId) => {
+      const id = key(requestId), latest = load()[id];
+      if (latest?.answerSubmissionId) memory[id] = latest;
+      return memory[id] || {};
+    };
     const base = `/api/sessions/${encodeURIComponent(sessionId)}/user-input`;
     async function check(requestId) {
       const state = get(requestId);
       if (!state.answerSubmissionId) return null;
       const result = await apiFetch(`${base}/receipts/${encodeURIComponent(state.answerSubmissionId)}`, { signal });
       state.status = result.receipt.status;
-      try { save(); } catch { /* receipt identity already recorded before the write */ }
+      try { save(requestId); } catch { /* receipt identity already recorded before the write */ }
       return result;
     }
     async function submit(request, answers, verified) {
@@ -39,14 +50,15 @@
       if (!storage) throw Error('Answer tracking is unavailable; enable browser storage before sending');
       if (!draft(request, answers)) throw Error('Could not save answer tracking; nothing was sent');
       const next = get(request.requestId);
+      if (next.answerSubmissionId) return check(request.requestId);
       next.answerSubmissionId = randomUUID(); next.status = 'delivery_unknown';
-      try { save(); } catch (error) { delete next.answerSubmissionId; delete next.status; throw error; }
+      try { save(request.requestId); } catch (error) { delete next.answerSubmissionId; delete next.status; throw error; }
       // Never repeat this POST: even a lost HTTP response can mean the answer was delivered.
       const result = await apiFetch(`${base}/${encodeURIComponent(request.requestId)}/answer`, {
         method: 'POST', signal, body: { answerSubmissionId: next.answerSubmissionId, answers },
       });
-      next.status = result.receipt.status;
-      try { save(); } catch { /* retain the durable submission identity */ }
+      next.status = result.receipt.status; memory[key(request.requestId)] = next;
+      try { save(request.requestId); } catch { /* retain the durable submission identity */ }
       return result;
     }
     return { get, draft, submit, check };
@@ -109,13 +121,13 @@
       const card = { node, request, values: {}, controls: [], busy: false, status: element('p', '', 'user-input-status'), button: element('button', 'Send answer', 'primary'), check: element('button', 'Check answer status', 'ghost') };
       const saved = delivery.get(request.requestId).answers || {};
       for (const q of request.questions) {
-        const fieldset = element('fieldset'); const legend = element('legend', q.question); fieldset.append(legend);
+        const fieldset = element('fieldset'); const legend = element('legend'); legend.textContent = q.question; fieldset.append(legend);
         const value = saved[q.id]?.answers?.[0] || ''; card.values[q.id] = value;
         let choice = null, written = null;
         if (Array.isArray(q.options) && q.options.length) {
           const select = element('select'); choice = select; select.setAttribute('aria-label', q.header || q.question);
           const placeholder = element('option', 'Choose an answer'); placeholder.value = ''; select.append(placeholder);
-          for (const option of q.options) { const item = element('option', `${option.label} — ${option.description}`); item.value = option.label; select.append(item); }
+          for (const option of q.options) { const item = element('option'); item.textContent = option.label; item.value = option.label; select.append(item); }
           const explanation = element('p', '', 'user-input-option-description');
           explanation.setAttribute('aria-live', 'polite');
           function describeChoice() {

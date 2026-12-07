@@ -65,8 +65,9 @@
       const leases = new Set();
       try {
         let payload;
+        const needsSnapshot = approval || pending.has(JSON.stringify([owner, statusPath(sessionId), '']));
         try {
-          payload = await sharedRequest(statusPath(sessionId), { trackConnection }, caller, owner, leases);
+          payload = await sharedRequest(statusPath(sessionId), { trackConnection, ...(!needsSnapshot ? { headers: { 'X-Codex-Include-Turn-Snapshot': 'false' } } : {}) }, caller, owner, leases, needsSnapshot ? '' : 'false');
         } catch (error) {
           if (!approval || ![404, 405, 501].includes(error?.status) || isFatalSessionOpenError(error)) throw error;
           payload = await sharedRequest(`/api/sessions/${encodeURIComponent(sessionId)}`, { trackConnection }, caller, owner, leases);
@@ -90,7 +91,7 @@
       const path = `/api/${observed ? 'admin/' : ''}sessions/${encodeURIComponent(sessionId)}/timeline?limit=${limit}${anchors.map(id => `&anchor=${encodeURIComponent(id)}`).join('')}`;
       try {
         const payload = await sharedRequest(path, { headers: { 'X-Codex-Include-Turn-Snapshot': 'false' }, trackConnection: limit !== 1 }, signal, getOwner(), leases, 'false');
-        return { ...payload, items: Array.isArray(payload?.items) ? payload.items.map(copyTimelineItem) : [] };
+        return structuredClone({ ...payload, items: Array.isArray(payload?.items) ? payload.items : [] });
       } finally {
         release(leases);
       }
@@ -108,19 +109,22 @@
       let statusResult = null;
       let timelineResult = null;
       let progress = Promise.resolve();
+      let built = null, builtStatus, builtTimeline;
       const unsupported = (result) => result && !result.ok && [404, 405, 501].includes(result.error?.status);
       const request = async (path, options) => {
-        try { return { ok: true, payload: await sharedRequest(path, options, controller.signal, owner, leases, path.includes('/timeline?') ? String(latest) : '') }; }
+        try { return { ok: true, payload: structuredClone(await sharedRequest(path, options, controller.signal, owner, leases, path.includes('/timeline?') ? String(latest) : '')) }; }
         catch (error) {
           if (controller.signal.aborted || error?.name === 'AbortError' || isFatalSessionOpenError(error)) { controller.abort(); throw error; }
           return { ok: false, error };
         }
       };
       function build() {
+        if (built && builtStatus === statusResult && builtTimeline === timelineResult) return built;
+        builtStatus = statusResult; builtTimeline = timelineResult;
         const statusPayload = statusResult?.ok ? statusResult.payload : null;
         const timelinePayload = timelineResult?.ok ? timelineResult.payload : null;
-        const statusSession = statusPayload?.session;
-        const timelineSession = timelinePayload?.session;
+        const statusSession = statusPayload?.session && structuredClone(statusPayload.session);
+        const timelineSession = timelinePayload?.session && structuredClone(timelinePayload.session);
         const freshness = (session) => Math.max(0, ...['updatedAt', 'lastInputAt', 'lastBusinessActivityAt'].map((key) => Number(session?.[key]) || 0));
         const statusAt = freshness(statusSession); const timelineAt = freshness(timelineSession);
         const active = (session) => typeof session?.activeTurnId === 'string' && session.activeTurnId.trim();
@@ -136,22 +140,22 @@
         const cachedTimeline = cached?.history?.length ? cached.history : cached?.timeline?.length ? cached.timeline : null;
         const joined = hasRemoteTimeline && !latest && cached?.hasNewer !== true && timelinePayload.hasNewer !== true && timelinePayload.hasMore === true && cachedTimeline && timelinesHaveStableOverlap(cachedTimeline, timelinePayload.items);
         const timeline = hasRemoteTimeline ? joined ? mergeLatestTimelineHistory(cachedTimeline, timelinePayload.items) : timelinePayload.items : cachedTimeline;
-        return {
+        return built = {
           session: {
             ...sessionSummary, ...(timelineSession || {}), ...(statusSession || {}), ...executionFields,
             // Turn-free status snapshots mean unknown, not that the history's
             // completed result disappeared. Keep its identity for read markers.
             latestTurn: execution?.latestTurn ?? timelineSession?.latestTurn ?? statusSession?.latestTurn ?? sessionSummary.latestTurn ?? null,
-            ...(timelinePayload?.timelineCheckpoint ? { timelineCheckpoint: timelinePayload.timelineCheckpoint } : {}),
+            ...(timelinePayload?.timelineCheckpoint ? { timelineCheckpoint: { ...timelinePayload.timelineCheckpoint } } : {}),
             ...(timeline ? {
-              timeline: timeline.map((item) => ({ ...item })),
+              timeline: timeline.map(copyTimelineItem),
               timelineComplete: hasRemoteTimeline ? timelinePayload.hasMore !== true : cached?.historyComplete === true,
               timelineNextBefore: hasRemoteTimeline ? timelinePayload.nextBefore ?? null : cached?.nextBefore ?? null,
               timelineNextAfter: hasRemoteTimeline ? timelinePayload.nextAfter ?? null : cached?.nextAfter ?? null,
               timelineHasNewer: hasRemoteTimeline ? timelinePayload.hasNewer === true : cached?.hasNewer === true,
             } : {}),
           },
-          turnSnapshot: turnSnapshot ? { ...turnSnapshot, events: turnSnapshot.events?.map(event => ({ ...event })) } : null,
+          turnSnapshot: turnSnapshot ? structuredClone(turnSnapshot) : null,
           // Keep server page boundaries separate from the cache-joined preview.
           // A retained history window may only evict a page it can refetch.
           timelinePage: hasRemoteTimeline ? {

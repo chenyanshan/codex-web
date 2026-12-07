@@ -152,12 +152,12 @@ test('latest and different history anchors do not share timeline semantics', asy
 test('standalone status shares an open read with isolated data and independent cancellation', async () => {
   const { load, calls, fulfill } = await fixture();
   const background = new AbortController();
+  const opening = load({ id: 'one' });
   const polling = load.readStatus('one', { signal: background.signal, trackConnection: false });
   const cancelled = assert.rejects(polling, { name: 'AbortError' });
-  const opening = load({ id: 'one' });
   const status = load.readStatus('one');
   assert.deepEqual(calls.map(call => call.path), ['/api/sessions/one/status', '/api/sessions/one/timeline?limit=50']);
-  assert.equal(calls[0].trackConnection, false);
+  assert.equal(calls[0].trackConnection, undefined);
   background.abort();
   await cancelled;
   assert.equal(calls[0].signal.aborted, false);
@@ -171,8 +171,8 @@ test('standalone status shares an open read with isolated data and independent c
 
 test('approval status shares the existing status request and projects only a matching published decision', async () => {
   const { load, calls } = await fixture();
-  const summary = load.readStatus('one');
   const approval = load.readApprovalStatus('one', { approvalId: 'current', turnId: 'running' });
+  const summary = load.readStatus('one');
   const otherTurn = load.readApprovalStatus('one', { approvalId: 'current', turnId: 'old' });
   assert.deepEqual(calls.map(call => call.path), ['/api/sessions/one/status']);
   calls[0].resolve({ session: { id: 'one', activeTurnId: 'running' }, turnSnapshot: {
@@ -362,4 +362,43 @@ test('background rejected refresh backs off and detail waiters coalesce without 
   const old = refresh(); const queued = refresh({ forceDetail: true });
   owner = 'bob:two'; pending[3].resolve({ id: 'one' });
   await old; assert.equal(await queued, null); assert.equal(pending.length, 4);
+});
+
+test('shared loads isolate nested timeline, attachment, checkpoint, status and replay payloads', async () => {
+  const { load, calls } = await fixture();
+  const stages: any[] = [];
+  const a = load({ id: 'one' }, { onProgress: payload => stages.push(payload) });
+  const b = load({ id: 'one' });
+  const status = { session: { id: 'one', activeTurnId: 'turn', latestTurn: { id: 'turn', status: 'running' }, settings: { metadata: { name: 'original' } } },
+    turnSnapshot: { turnId: 'turn', events: [{ type: 'batch.updated', summary: { files: ['original'] } }] } };
+  calls[0].resolve(status); await tick();
+  stages[0].session.settings.metadata.name = 'progress mutation';
+  stages[0].turnSnapshot.events[0].summary.files.push('progress mutation');
+  const page = { session: { id: 'one' }, timelineCheckpoint: { generation: 'g', revision: 1 },
+    items: [{ id: 'message', timeline: { id: 'canonical', aliases: ['alias'] }, attachments: [{ fileName: 'original' }] }] };
+  calls[1].resolve(page);
+  const [first, second] = await Promise.all([a, b]);
+  first.session.timeline[0].timeline.aliases.push('mutated');
+  first.session.timeline[0].attachments[0].fileName = 'mutated';
+  first.session.timelineCheckpoint.revision = 9;
+  first.session.latestTurn.status = 'mutated';
+  assert.deepEqual(structuredClone(second.session.timeline[0]), page.items[0]);
+  assert.deepEqual(structuredClone(first.timelinePage.items[0]), page.items[0]);
+  assert.equal(second.session.timelineCheckpoint.revision, 1);
+  assert.equal(second.session.latestTurn.status, 'running');
+  assert.equal(first.session.settings.metadata.name, 'original');
+  assert.deepEqual(first.turnSnapshot.events[0].summary.files, ['original']);
+  assert.equal(status.session.settings.metadata.name, 'original');
+  assert.deepEqual(status.turnSnapshot.events[0].summary.files, ['original']);
+  assert.equal(first, stages.at(-1), 'final delivery reuses the last completed build');
+});
+
+test('snapshot-free status reads coalesce with each other but cannot swallow an approval snapshot', async () => {
+  const { load, calls, fulfill } = await fixture();
+  const one = load.readStatus('one'), two = load.readStatus('one');
+  const approval = load.readApprovalStatus('one', { approvalId: 'a', turnId: 'running' });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].headers['X-Codex-Include-Turn-Snapshot'], 'false');
+  assert.equal(calls[1].headers?.['X-Codex-Include-Turn-Snapshot'], undefined);
+  calls.forEach(fulfill); await Promise.all([one, two, approval]);
 });

@@ -68,3 +68,23 @@ test('local fallback remains immediate when the receipt request fails', async ()
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(attention.unread(session), false);
 });
+
+test('attention batches writes, flushes before changing owner, and persists on page exit', async () => {
+  const source = await readFile(new URL('../public/session-attention.js', import.meta.url), 'utf8');
+  const tasks: Array<() => void> = [], listeners = new Map<string, () => void>();
+  const context: any = { queueMicrotask: task => tasks.push(task), addEventListener: (type, task) => listeners.set(type, task) };
+  vm.runInNewContext(source, context);
+  const values = new Map<string, string>();
+  let writes = 0, owner = 'alice';
+  const attention = context.CodexWebSessionAttention.createController({ owner: () => owner,
+    storage: { getItem: key => values.get(key), setItem: (key, value) => { writes++; values.set(key, value); } } });
+  for (let index = 0; index < 50; index++) attention.unread({ id: `s_${index}`, latestTurn: { id: 'done', status: 'completed' } });
+  assert.equal(writes, 0); assert.equal(tasks.length, 1);
+  owner = 'bob'; attention.unread({ id: 'bob_session', latestTurn: { id: 'done', status: 'completed' } });
+  assert.equal(writes, 1);
+  assert.equal(Object.keys(JSON.parse(values.get('codexWebSessionRead:alice')!)).length, 50);
+  listeners.get('pagehide')!();
+  assert.equal(writes, 2);
+  assert.deepEqual(Object.keys(JSON.parse(values.get('codexWebSessionRead:bob')!)), ['bob_session']);
+  tasks.shift()!(); assert.equal(writes, 2);
+});

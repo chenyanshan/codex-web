@@ -25,6 +25,7 @@
     }, timeoutMs);
     let operation;
     try { operation = controller.signal.aborted ? waiting : Promise.resolve(task(controller.signal)); } catch (error) { operation = Promise.reject(error); }
+    operation.catch(() => {});
     return Promise.race([operation, waiting]).finally(() => {
       clearTimeout(timer); signal?.removeEventListener?.('abort', abort);
     });
@@ -34,7 +35,7 @@
   // yield to browser input, painting, or timers. Abort wakes a pending task.
   function createTaskBudget(signal) {
     let work = 0, started = Date.now();
-    return () => {
+    const checkpoint = () => {
       if (++work < 32 && Date.now() - started < 8) return null;
       work = 0;
       return new Promise(resolve => {
@@ -49,6 +50,8 @@
         cancellable?.addEventListener('abort', done, { once: true });
       });
     };
+    checkpoint.waited = duration => { started += duration; };
+    return checkpoint;
   }
   async function forEachCooperatively(items, visit, { signal, isCurrent }) {
     const checkpoint = createTaskBudget(signal);
@@ -117,7 +120,10 @@
     }
     try {
       while (current()) {
+        const waitingAt = Date.now();
         const { value, done } = await reader.read();
+        // Exclude network waiting, retaining work/time spent decoding ready chunks.
+        checkpoint.waited(Date.now() - waitingAt);
         if (!current()) return;
         if (done) {
           await append(decoder.decode());

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, mkdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import type { CodexWebTimelineMessage } from './session_timeline_store.js';
 
 export interface TimelineCheckpoint { generation: string; revision: number }
@@ -16,67 +16,138 @@ export class CanonicalTimelineStore {
   private readonly db: DatabaseSync;
   private readonly maxEntries: number;
   private readonly maxBytes: number;
+  private readonly statements = new Map<string, StatementSync>();
+  private totalBytes = 0;
+  private sessionCount = 0;
+  private inTransaction = false;
+  private readonly pending = new Map<string, Message>();
+  private flushTimer: ReturnType<typeof setTimeout> | undefined;
+  private flushError: unknown;
+  private pendingTextBytes = 0;
+  private pruned = false;
+  private prepare(sql: string): StatementSync {
+    let statement = this.statements.get(sql);
+    if (!statement) { statement = this.db.prepare(sql); this.statements.set(sql, statement); }
+    return statement;
+  }
   constructor({ path, maxEntriesPerSession = 10_000, maxBytes = 64 * 1024 * 1024 }: { path?: string; maxEntriesPerSession?: number; maxBytes?: number } = {}) {
     if (path) mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path ?? ':memory:');
     if (path) chmodSync(path, 0o600);
     this.maxEntries = Math.max(1, Math.floor(maxEntriesPerSession));
     this.maxBytes = Math.max(1024, Math.floor(maxBytes));
-    this.db.exec(`PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON; PRAGMA auto_vacuum=FULL;
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; PRAGMA auto_vacuum=INCREMENTAL; PRAGMA wal_autocheckpoint=256; PRAGMA journal_size_limit=1048576;
       CREATE TABLE IF NOT EXISTS sessions (session TEXT PRIMARY KEY, generation TEXT NOT NULL, revision INTEGER NOT NULL, history_digest TEXT, order_digest TEXT, order_count INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS messages (session TEXT NOT NULL, id TEXT NOT NULL, position INTEGER NOT NULL, version INTEGER NOT NULL, payload TEXT NOT NULL, bytes INTEGER NOT NULL, changed INTEGER NOT NULL DEFAULT 0, live INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session,id));
       CREATE INDEX IF NOT EXISTS message_order ON messages(session,position);
       CREATE INDEX IF NOT EXISTS native_identity ON messages(session,json_extract(payload,'$.turnId'),json_extract(payload,'$.itemId'));`);
-    const sessionColumns = this.db.prepare('PRAGMA table_info(sessions)').all() as {name:string}[];
+    // WAL sidecars inherit the database mode; enforce it for pre-existing files too.
+    if (path) for (const suffix of ['-wal', '-shm']) if (existsSync(path + suffix)) chmodSync(path + suffix, 0o600);
+    const sessionColumns = this.prepare('PRAGMA table_info(sessions)').all() as {name:string}[];
     if (!sessionColumns.some(item => item.name === 'history_digest')) this.db.exec('ALTER TABLE sessions ADD COLUMN history_digest TEXT');
     if (!sessionColumns.some(item => item.name === 'order_digest')) this.db.exec('ALTER TABLE sessions ADD COLUMN order_digest TEXT');
     if (!sessionColumns.some(item => item.name === 'order_count')) this.db.exec('ALTER TABLE sessions ADD COLUMN order_count INTEGER NOT NULL DEFAULT 0');
-    const columns = this.db.prepare('PRAGMA table_info(messages)').all() as {name:string}[];
+    this.totalBytes = Number((this.prepare('SELECT COALESCE(SUM(bytes),0) AS bytes FROM messages').get() as {bytes:number}).bytes);
+    this.sessionCount = Number((this.prepare('SELECT COUNT(*) AS count FROM sessions').get() as {count:number}).count);
+    const columns = this.prepare('PRAGMA table_info(messages)').all() as {name:string}[];
     for (const column of ['changed', 'live']) if (!columns.some(item => item.name === column)) this.db.exec(`ALTER TABLE messages ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
   }
-  close(): void { this.db.close(); }
-  checkpoint(session: string): TimelineCheckpoint {
+  /** Only the latest delta per session is retained; reads and item changes flush it. */
+  upsertDelta(session: string, message: Message): Message {
+    if (this.flushError) this.flush();
+    let prior = this.pending.get(session);
+    if (prior && (prior.itemId !== message.itemId || prior.turnId !== message.turnId || prior.phase !== message.phase)) { this.flush(); prior = undefined; }
+    const id = prior?.timeline?.id ?? this.identity(session, message);
+    const row = !prior ? this.prepare('SELECT * FROM messages WHERE session=? AND id=?').get(session, id) as unknown as Row | undefined : undefined;
+    if (!prior && !row) return this.upsert(session, message);
+    const checkpoint = prior?.timeline ?? this.checkpointWithoutFlush(session);
+    const timeline = { ...checkpoint, id, position: prior?.timeline?.position ?? row!.position,
+      version: (prior?.timeline?.version ?? row!.version) + 1, revision: checkpoint.revision + 1, aliases: aliases(message) };
+    const next = { ...message, id, timeline };
+    this.pendingTextBytes += (message.text.length - (prior?.text.length ?? 0)) * 2;
+    this.pending.set(session, next);
+    // Bound pending owners and text by the same limits as durable retention.
+    if (this.pending.size >= 128 || this.pendingTextBytes > this.maxBytes) this.flush();
+    else if (!this.flushTimer) {
+      this.flushTimer = setTimeout(() => { this.flushTimer = undefined; try { this.flush(); } catch (error) { this.flushError = error; } }, 250);
+      this.flushTimer.unref();
+    }
+    return next;
+  }
+  flush(): void {
+    if (this.inTransaction) return;
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
+    this.flushError = undefined;
+    for (const [session, message] of this.pending) {
+      this.persist(session, message);
+      this.pending.delete(session);
+      this.pendingTextBytes -= message.text.length * 2;
+    }
+  }
+  close(): void { this.flush(); this.statements.clear(); this.db.close(); }
+  private checkpointWithoutFlush(session: string): TimelineCheckpoint {
     this.ensure(session);
-    return this.db.prepare('SELECT generation,revision FROM sessions WHERE session=?').get(session) as unknown as TimelineCheckpoint;
+    return this.prepare('SELECT generation,revision FROM sessions WHERE session=?').get(session) as unknown as TimelineCheckpoint;
+  }
+  checkpoint(session: string): TimelineCheckpoint {
+    this.flush();
+    return this.checkpointWithoutFlush(session);
   }
   /** The digest covers authoritative history, including items outside the retained rows. */
+  /** Generation-only delivery guard: no content read and no buffered-write flush. */
+  generation(session: string): string | undefined {
+    return (this.prepare('SELECT generation FROM sessions WHERE session=?').get(session) as {generation:string} | undefined)?.generation;
+  }
   projectionState(session: string): TimelineProjectionState | undefined {
-    return this.db.prepare('SELECT generation, revision, history_digest AS historyDigest FROM sessions WHERE session=?').get(session) as unknown as TimelineProjectionState | undefined;
+    this.flush();
+    return this.prepare('SELECT generation, revision, history_digest AS historyDigest FROM sessions WHERE session=?').get(session) as unknown as TimelineProjectionState | undefined;
   }
   list(session: string): Message[] {
     const checkpoint = this.checkpoint(session);
     return this.rows(session).map(row => this.present(row, checkpoint));
   }
   upsert(session: string, message: Message): Message {
+    this.flush();
+    return this.persist(session, message);
+  }
+  private persist(session: string, message: Message): Message {
     return this.transaction(() => {
       this.ensure(session);
       const id = this.identity(session, message);
-      const row = this.db.prepare('SELECT * FROM messages WHERE session=? AND id=?').get(session, id) as unknown as Row | undefined;
-      const last = this.db.prepare('SELECT MAX(position) AS position FROM messages WHERE session=?').get(session) as { position: number | null };
+      const row = this.prepare('SELECT * FROM messages WHERE session=? AND id=?').get(session, id) as unknown as Row | undefined;
+      const last = this.prepare('SELECT MAX(position) AS position FROM messages WHERE session=?').get(session) as { position: number | null };
       this.write(session, message, row?.position ?? (last.position ?? 0) + 1, row, true);
       this.trim(session);
       const checkpoint = this.checkpoint(session);
-      const saved = this.db.prepare('SELECT * FROM messages WHERE session=? AND id=?').get(session, id) as unknown as Row | undefined;
+      const saved = this.prepare('SELECT * FROM messages WHERE session=? AND id=?').get(session, id) as unknown as Row | undefined;
       return saved ? this.present(saved, checkpoint) : { ...message, id, timeline: { ...checkpoint, id, position: row?.position ?? (last.position ?? 0) + 1, version: row ? row.version + 1 : checkpoint.revision, aliases: aliases(message) } };
-    });
+    }, false);
   }
   reconcile(session: string, history: Message[], readCheckpoint?: TimelineCheckpoint, settledTurnIds: ReadonlySet<string> = new Set(), activeTurnIds: ReadonlySet<string> = new Set()): { items: Message[]; checkpoint: TimelineCheckpoint } {
     return this.transaction(() => {
       this.ensure(session);
       const previous = this.rows(session);
       const byId = new Map(previous.map(row => [row.id, row]));
+      const parsed = new Map(previous.map(row => [row.id, JSON.parse(row.payload) as Message]));
+      const identities = new Map<Message, string>();
+      const identity = (message: Message) => {
+        let id = identities.get(message);
+        if (!id) { id = this.identity(session, message); identities.set(message, id); }
+        return id;
+      };
       const hasRealUser = history.some(message => message.role === 'user' && message.meta !== 'preview')
-        || previous.some(row => { const message = JSON.parse(row.payload) as Message; return row.live !== 0 && message.role === 'user' && message.meta !== 'preview'; });
+        || previous.some(row => { const message = parsed.get(row.id)!; return row.live !== 0 && message.role === 'user' && message.meta !== 'preview'; });
       if (hasRealUser) history = history.filter(message => message.meta !== 'preview');
       const digest = createHash('sha256').update(JSON.stringify(history.map(withoutTimeline))).digest('base64url');
-      const savedDigest = (this.db.prepare('SELECT history_digest FROM sessions WHERE session=?').get(session) as {history_digest:string | null}).history_digest;
-      if (savedDigest !== digest) this.db.prepare('UPDATE sessions SET history_digest=?,revision=revision+1 WHERE session=?').run(digest, session);
+      const savedDigest = (this.prepare('SELECT history_digest FROM sessions WHERE session=?').get(session) as {history_digest:string | null}).history_digest;
+      if (savedDigest !== digest) this.prepare('UPDATE sessions SET history_digest=?,revision=revision+1 WHERE session=?').run(digest, session);
       const seen = new Set<string>();
       let ordered: Message[] = [];
       const newer = (row: Row) => row.live !== 0 && Boolean(readCheckpoint && row.changed > readCheckpoint.revision);
-      const active = (row: Row) => { const message = JSON.parse(row.payload) as Message; return row.live !== 0 && (message.lifecycle !== 'completed' || activeTurnIds.has(message.turnId ?? '')) && !settledTurnIds.has(message.turnId ?? ''); };
+      const active = (row: Row) => { const message = parsed.get(row.id)!; return row.live !== 0 && (message.lifecycle !== 'completed' || activeTurnIds.has(message.turnId ?? '')) && !settledTurnIds.has(message.turnId ?? ''); };
       const protectedRow = (row: Row) => newer(row) || active(row);
-      const fallbackFinals = new Map(previous.map(row => JSON.parse(row.payload) as Message)
+      const fallbackFinals = new Map(previous.map(row => parsed.get(row.id)!)
         .filter(message => message.itemId === `assistant_${message.turnId}_final`)
         .map(message => [message.turnId, message.itemId!]));
       const finalCounts = new Map<string | undefined, number>();
@@ -84,15 +155,15 @@ export class CanonicalTimelineStore {
       for (let message of history) {
         const fallback = fallbackFinals.get(message.turnId);
         if (fallback && message.role === 'assistant' && message.phase === 'final_answer' && finalCounts.get(message.turnId) === 1) message = { ...message, canonicalKey: fallback };
-        const id = this.identity(session, message);
+        const id = identity(message);
         if (seen.has(id)) continue;
         seen.add(id);
         const old = byId.get(id);
-        const candidate = old && protectedRow(old) ? JSON.parse(old.payload) as Message : message;
-        const prior = old ? JSON.parse(old.payload) as Message : undefined;
+        const candidate = old && protectedRow(old) ? parsed.get(old.id)! : message;
+        const prior = old ? parsed.get(old.id)! : undefined;
         ordered.push(prior ? { ...candidate, timelineAliases: [...new Set([...aliases(prior), ...aliases(candidate)])].slice(-16) } : candidate);
       }
-      const nativePositions = new Map(ordered.map((message, index) => [this.identity(session, message), index]));
+      const nativePositions = new Map(ordered.map((message, index) => [identity(message), index]));
       const turnBounds = new Map<string, {first:number; last:number}>();
       ordered.forEach((message, index) => {
         if (!message.turnId) return;
@@ -112,7 +183,7 @@ export class CanonicalTimelineStore {
         const nativePosition = nativePositions.get(row.id);
         if (nativePosition !== undefined) { previousAnchor = nativePosition; previousAnchorTurn = ordered[nativePosition]?.turnId; return; }
         if (row.live !== 1 && !protectedRow(row)) return;
-        const message = JSON.parse(row.payload) as Message;
+        const message = parsed.get(row.id)!;
         let boundary = nextAnchors[index] ?? (previousAnchor !== undefined ? previousAnchor + 1 : ordered.length);
         if (message.turnId && previousAnchorTurn === message.turnId && previousAnchor !== undefined
           && (nextAnchors[index] === undefined || ordered[nextAnchors[index]!]!.turnId !== message.turnId)) boundary = previousAnchor + 1;
@@ -124,33 +195,33 @@ export class CanonicalTimelineStore {
       const withLive = ordered.flatMap((message, index) => [...insertions.get(index) ?? [], message]);
       withLive.push(...insertions.get(ordered.length) ?? []);
       ordered = withLive;
-      const orderTokens = ordered.map(message => [this.identity(session, message),
+      const orderTokens = ordered.map(message => [identity(message),
         !message.itemId && !message.clientMessageId && !message.canonicalKey ? createHash('sha256').update(message.text).digest('base64url') : null]);
       const orderHash = (tokens: typeof orderTokens) => createHash('sha256').update(JSON.stringify(tokens)).digest('base64url');
-      const previousOrder = this.db.prepare('SELECT order_digest,order_count FROM sessions WHERE session=?').get(session) as {order_digest:string | null; order_count:number};
+      const previousOrder = this.prepare('SELECT order_digest,order_count FROM sessions WHERE session=?').get(session) as {order_digest:string | null; order_count:number};
       const incompatibleOrder = previousOrder.order_digest !== null && (orderTokens.length < previousOrder.order_count
         || orderHash(orderTokens.slice(0, previousOrder.order_count)) !== previousOrder.order_digest);
-      this.db.prepare('UPDATE sessions SET order_digest=?,order_count=? WHERE session=?').run(orderHash(orderTokens), orderTokens.length, session);
+      this.prepare('UPDATE sessions SET order_digest=?,order_count=? WHERE session=?').run(orderHash(orderTokens), orderTokens.length, session);
       const retained = ordered.slice(-this.maxEntries);
-      const retainedIds = new Set(retained.map(message => this.identity(session, message)));
+      const retainedIds = new Set(retained.map(message => identity(message)));
       let removed = false;
       for (const row of previous) if (!retainedIds.has(row.id)) {
-        this.db.prepare('DELETE FROM messages WHERE session=? AND id=?').run(session, row.id);
+        this.removeRow(session, row);
         removed = true;
       }
       const reordered = ordered.some((message, index) => {
-        const old = byId.get(this.identity(session, message));
+        const old = byId.get(identity(message));
         return old && old.position !== index + 1;
       });
       if (reordered || removed || incompatibleOrder) this.reset(session);
       const materialized: Row[] = [];
       ordered.forEach((message, index) => {
-        const id = this.identity(session, message), old = byId.get(id);
+        const id = identity(message), old = byId.get(id);
         const payload = JSON.stringify(withoutTimeline(message));
         const row: Row = { id, position: index + 1, version: old && old.payload === payload && old.position === index + 1 ? old.version : old ? old.version + 1 : this.checkpoint(session).revision + 1,
           payload, bytes: Buffer.byteLength(payload), changed: old?.changed ?? 0, live: old && (protectedRow(old) || !seen.has(id)) ? old.live : 0 };
         materialized.push(row);
-        if (retainedIds.has(id)) this.write(session, message, index + 1, old, row.live !== 0);
+        if (retainedIds.has(id)) this.write(session, message, index + 1, old, row.live !== 0, old ? parsed.get(old.id) : undefined, id);
       });
       this.trim(session);
       const checkpoint = this.checkpoint(session);
@@ -162,72 +233,92 @@ export class CanonicalTimelineStore {
 
   delete(session: string): void {
     this.transaction(() => {
-      this.db.prepare('DELETE FROM messages WHERE session=?').run(session);
-      this.db.prepare('DELETE FROM sessions WHERE session=?').run(session);
+      this.removeSession(session);
     });
   }
   find(session: string, id: string): Message | undefined {
-    const row = this.db.prepare('SELECT * FROM messages WHERE session=? AND id=?').get(session, id) as unknown as Row | undefined;
+    this.flush();
+    const row = this.prepare('SELECT * FROM messages WHERE session=? AND id=?').get(session, id) as unknown as Row | undefined;
     return row ? this.present(row, this.checkpoint(session)) : undefined;
   }
   private identity(session: string, message: Message): string {
     if (!message.canonicalKey && message.role === 'assistant' && message.itemId) {
-      const known = this.db.prepare("SELECT id FROM messages WHERE session=? AND json_extract(payload,'$.turnId')=? AND json_extract(payload,'$.itemId')=? LIMIT 1").get(session, message.turnId ?? '', message.itemId) as {id:string} | undefined;
+      const known = this.prepare("SELECT id FROM messages WHERE session=? AND json_extract(payload,'$.turnId')=? AND json_extract(payload,'$.itemId')=? LIMIT 1").get(session, message.turnId ?? '', message.itemId) as {id:string} | undefined;
       if (known) return known.id;
     }
     return canonicalId(session, message);
   }
-  private rows(session: string): Row[] { return this.db.prepare('SELECT * FROM messages WHERE session=? ORDER BY position').all(session) as unknown as Row[]; }
+  private rows(session: string): Row[] { return this.prepare('SELECT * FROM messages WHERE session=? ORDER BY position').all(session) as unknown as Row[]; }
   private ensure(session: string): void {
-    const inserted = this.db.prepare('INSERT OR IGNORE INTO sessions(session,generation,revision) VALUES(?,?,0)').run(session, randomUUID());
+    const inserted = this.prepare('INSERT OR IGNORE INTO sessions(session,generation,revision) VALUES(?,?,0)').run(session, randomUUID());
     if (!inserted.changes) return;
-    const excess = this.db.prepare('SELECT session FROM sessions ORDER BY rowid DESC LIMIT -1 OFFSET 10000').all() as {session:string}[];
+    if (++this.sessionCount <= 10_000) return;
+    const excess = this.prepare('SELECT session FROM sessions ORDER BY rowid DESC LIMIT -1 OFFSET 10000').all() as {session:string}[];
     for (const row of excess) {
-      this.db.prepare('DELETE FROM messages WHERE session=?').run(row.session);
-      this.db.prepare('DELETE FROM sessions WHERE session=?').run(row.session);
+      this.removeSession(row.session);
     }
   }
-  private reset(session: string): void { this.db.prepare('UPDATE sessions SET generation=?,revision=revision+1 WHERE session=?').run(randomUUID(), session); }
-  private write(session: string, message: Message, position: number, old?: Row, live = false): void {
-    const prior = old ? JSON.parse(old.payload) as Message : undefined;
+  private reset(session: string): void { this.prepare('UPDATE sessions SET generation=?,revision=revision+1 WHERE session=?').run(randomUUID(), session); }
+  private write(session: string, message: Message, position: number, old?: Row, live = false, prior: Message | undefined = old ? JSON.parse(old.payload) as Message : undefined, id = this.identity(session, message)): void {
     const body = prior ? { ...message, timelineAliases: [...new Set([...aliases(prior), ...aliases(message)])].slice(-16) } : message;
     const payload = JSON.stringify(withoutTimeline(body));
     if (Buffer.byteLength(payload) > this.maxBytes) {
-      this.db.prepare('DELETE FROM messages WHERE session=? AND id=?').run(session, this.identity(session, message));
+      if (old) this.removeRow(session, old);
       this.reset(session);
       return;
     }
-    if (old?.payload === payload && old.position === position) {
-      if (!live && old.live) this.db.prepare('UPDATE messages SET live=0 WHERE session=? AND id=?').run(session, old.id);
+    if (old?.payload === payload && old.position === position && (message.timeline?.version ?? 0) <= old.version) {
+      if (!live && old.live) this.prepare('UPDATE messages SET live=0 WHERE session=? AND id=?').run(session, old.id);
       return;
     }
-    this.db.prepare('INSERT INTO messages VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(session,id) DO UPDATE SET position=excluded.position,version=excluded.version,payload=excluded.payload,bytes=excluded.bytes,changed=excluded.changed,live=excluded.live').run(session, this.identity(session, message), position, old ? old.version + 1 : this.checkpoint(session).revision + 1, payload, Buffer.byteLength(payload), this.checkpoint(session).revision + 1, live ? (old?.live === 0 ? 2 : old?.live ?? 1) : 0);
-    this.db.prepare('UPDATE sessions SET revision=revision+1 WHERE session=?').run(session);
+    this.prepare('INSERT INTO messages VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(session,id) DO UPDATE SET position=excluded.position,version=excluded.version,payload=excluded.payload,bytes=excluded.bytes,changed=excluded.changed,live=excluded.live').run(session, id, position, Math.max(message.timeline?.version ?? 0, old ? old.version + 1 : this.checkpoint(session).revision + 1), payload, Buffer.byteLength(payload), Math.max(message.timeline?.revision ?? 0, this.checkpoint(session).revision + 1), live ? (old?.live === 0 ? 2 : old?.live ?? 1) : 0);
+    this.totalBytes += Buffer.byteLength(payload) - (old?.bytes ?? 0);
+    this.prepare('UPDATE sessions SET revision=MAX(revision+1,?) WHERE session=?').run(message.timeline?.revision ?? 0, session);
   }
   private present(row: Row, checkpoint: TimelineCheckpoint): Message {
     const message = JSON.parse(row.payload) as Message;
     return { ...message, id: row.id, timeline: { ...checkpoint, id: row.id, position: row.position, version: row.version, aliases: aliases(message) } };
   }
   private trim(session: string): void {
-    const extra = this.db.prepare('SELECT id FROM messages WHERE session=? ORDER BY position DESC LIMIT -1 OFFSET ?').all(session, this.maxEntries) as {id:string}[];
+    const extra = this.prepare('SELECT id,bytes FROM messages WHERE session=? ORDER BY position DESC LIMIT -1 OFFSET ?').all(session, this.maxEntries) as {id:string;bytes:number}[];
     if (extra.length) {
-      for (const row of extra) this.db.prepare('DELETE FROM messages WHERE session=? AND id=?').run(session, row.id);
+      for (const row of extra) this.removeRow(session, row);
       this.reset(session);
     }
-    let size = Number((this.db.prepare('SELECT COALESCE(SUM(bytes),0) AS bytes FROM messages').get() as { bytes: number }).bytes);
-    while (size > this.maxBytes) {
-      const oldest = this.db.prepare('SELECT rowid,session,bytes FROM messages ORDER BY rowid LIMIT 1').get() as { rowid: number; session: string; bytes: number };
-      this.db.prepare('DELETE FROM messages WHERE rowid=?').run(oldest.rowid);
+    while (this.totalBytes > this.maxBytes) {
+      const oldest = this.prepare('SELECT rowid,session,bytes FROM messages ORDER BY rowid LIMIT 1').get() as { rowid: number; session: string; bytes: number };
+      this.prepare('DELETE FROM messages WHERE rowid=?').run(oldest.rowid);
       this.reset(oldest.session);
-      size -= oldest.bytes;
+      this.totalBytes -= oldest.bytes;
+      this.pruned = true;
     }
-    // Checkpoint rows are bounded too; eviction invalidates old generations on next access.
-    this.db.prepare('DELETE FROM sessions WHERE session IN (SELECT session FROM sessions WHERE session NOT IN (SELECT session FROM messages) AND session != ? LIMIT MAX(0,(SELECT COUNT(*) FROM sessions)-10000))').run(session);
   }
-  private transaction<T>(fn: () => T): T {
+  private removeRow(session: string, row: { id: string; bytes: number }): void {
+    const result = this.prepare('DELETE FROM messages WHERE session=? AND id=?').run(session, row.id);
+    if (result.changes) { this.totalBytes -= row.bytes; this.pruned = true; }
+  }
+  private removeSession(session: string): void {
+    const bytes = this.prepare('SELECT COALESCE(SUM(bytes),0) AS bytes FROM messages WHERE session=?').get(session) as {bytes:number};
+    this.prepare('DELETE FROM messages WHERE session=?').run(session);
+    this.totalBytes -= bytes.bytes;
+    this.pruned = true;
+    this.sessionCount -= Number(this.prepare('DELETE FROM sessions WHERE session=?').run(session).changes);
+  }
+  private transaction<T>(fn: () => T, flush = true): T {
+    if (flush) this.flush();
+    const bytes = this.totalBytes, count = this.sessionCount;
     this.db.exec('BEGIN IMMEDIATE');
-    try { const result = fn(); this.db.exec('COMMIT'); return result; }
-    catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    this.inTransaction = true;
+    let result: T;
+    try { result = fn(); this.db.exec('COMMIT'); }
+    catch (error) { this.db.exec('ROLLBACK'); this.totalBytes = bytes; this.sessionCount = count; throw error; }
+    finally { this.inTransaction = false; }
+    if (this.pruned) {
+      // Remove old payloads from the WAL after secure deletion, and bound vacuum work.
+      this.db.exec('PRAGMA incremental_vacuum(256); PRAGMA wal_checkpoint(TRUNCATE)');
+      this.pruned = false;
+    }
+    return result;
   }
 }
 function canonicalId(session: string, message: Message): string {

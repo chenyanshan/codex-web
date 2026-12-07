@@ -2435,7 +2435,7 @@ test('GET /api/sessions/:id/status returns lightweight metadata and an active-tu
     phase: 'final_answer',
   });
   let fullSessionReads = 0;
-  let statusReads = 0;
+  let statusReads = 0, snapshotReads = 0;
   const server = createCodexWebServer({
     auth: createAcceptingAuth(),
     runtime: {
@@ -2469,7 +2469,7 @@ test('GET /api/sessions/:id/status returns lightweight metadata and an active-tu
       getTurnEventReplay: (turnId: string, after?: string | number | null, epoch?: string | null) => (
         bus.replay(turnId, after, epoch)
       ),
-      getTurnEventSnapshot: (turnId: string) => bus.snapshot(turnId),
+      getTurnEventSnapshot: (turnId: string) => { snapshotReads++; return bus.snapshot(turnId); },
     } as any,
     config: createConfig(),
   });
@@ -2486,6 +2486,14 @@ test('GET /api/sessions/:id/status returns lightweight metadata and an active-tu
     assert.equal('goal' in payload.session, false);
     assert.equal(payload.session.thread, undefined);
     assert.equal(payload.turnSnapshot.epoch, 'epoch_status');
+    const snapshotsBefore = snapshotReads;
+    const lightweight = await (await fetch(`${server.baseUrl}/api/sessions/thread_status/status`, {
+      headers: { Authorization: 'Bearer cw_token', 'X-Codex-Include-Turn-Snapshot': 'false' },
+    })).json() as any;
+    assert.equal(Object.hasOwn(lightweight, 'turnSnapshot'), false);
+    assert.deepEqual(lightweight.session, payload.session);
+    assert.equal(snapshotReads, snapshotsBefore, 'opting out must avoid constructing a snapshot');
+
     assert.equal(payload.turnSnapshot.complete, true);
     assert.deepEqual(payload.turnSnapshot.events.map((event: any) => event.id), [
       'evt_status_started',

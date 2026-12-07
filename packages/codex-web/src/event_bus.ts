@@ -34,6 +34,7 @@ export interface CodexWebEventReplay {
   latestSequence: number | null;
   snapshotComplete: boolean;
   events: CodexWebStoredEvent[];
+  snapshot?: CodexWebStoredEvent[];
 }
 
 interface CodexWebProjectedEvent {

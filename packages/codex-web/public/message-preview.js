@@ -287,6 +287,8 @@
         if (action) void act(reader, action);
       });
       reader.page.addEventListener('scroll', () => {
+        if (reader.page.scrollTop === reader.programScrollTop) return;
+        reader.programScrollTop = null;
         if (reader.scrollFrame !== null) return;
         reader.scrollFrame = requestAnimationFrame(() => {
           reader.scrollFrame = null;
@@ -324,14 +326,19 @@
       const anchorIndex = anchor?.dataset.sourceIndex;
       const offset = anchor ? reader.page.scrollTop - anchor.offsetTop : 0;
       const start = Math.max(0, index - 1), end = Math.min(count, index + 2);
+      const existing = new Map([...reader.content.children].map(node => [Number(node.dataset.sourceIndex), node]));
       const nodes = [];
       for (let at = start; at < end; at++) {
-        const node = document.createElement('pre');
+        const node = existing.get(at) || document.createElement('pre');
         node.dataset.sourceIndex = String(at);
-        node.textContent = readPage(reader.text, at).text;
+        const text = readPage(reader.text, at).text;
+        if (node.textContent !== text) node.textContent = text;
         nodes.push(node);
       }
-      reader.content.replaceChildren(...nodes);
+      for (const [at, node] of existing) if (at < start || at >= end) node.remove();
+      nodes.forEach((node, at) => {
+        if (reader.content.children[at] !== node) reader.content.insertBefore(node, reader.content.children[at] || null);
+      });
       // Keep synthetic scroll geometry within browser layout limits as well.
       reader.extent ||= Math.max(reader.page.clientHeight, reader.content.offsetHeight / nodes.length, 1);
       reader.extent = Math.min(reader.extent, 4_000_000 / count);
@@ -343,6 +350,7 @@
       else if (resetScroll) reader.page.scrollTop = nodes.find(node => Number(node.dataset.sourceIndex) === index).offsetTop;
       else if (retained) reader.page.scrollTop = retained.offsetTop + offset;
       else reader.page.scrollTop = nodes.find(node => Number(node.dataset.sourceIndex) === index).offsetTop;
+      reader.programScrollTop = reader.page.scrollTop;
     }
 
     function drawReader(reader, { showPage = false, resetScroll = false } = {}) {
@@ -383,7 +391,6 @@
       const viewport = { ...context.captureTimelineViewport(), shouldFollowLatest: false };
       const reader = active;
       reader.text = text;
-      reader.tail = text.slice(-TAIL_UNITS);
       reader.lastRow = row;
       reader.version = source?.timeline?.version;
       reader.streaming = row.streaming === true && source?.lifecycle !== 'completed';
@@ -407,9 +414,6 @@
       reader.exact = false;
       reader.streaming = row.streaming === true;
       if (reader.streaming) {
-        const continuous = typeof delta === 'string' && reader.lastRow === previous
-          && reader.text.length + delta.length === row.text.length;
-        reader.tail = continuous ? updateTail(reader.tail, delta) : row.text.slice(-TAIL_UNITS);
         reader.text = row.text;
       }
       reader.lastRow = row;
@@ -505,7 +509,7 @@
       const summary = reader.root.parentNode?.querySelector('[data-message-summary]');
       if (summary) summary.hidden = false;
       reader.root.remove();
-      reader.text = reader.tail = '';
+      reader.text = '';
       reader.lastRow = null;
     }
 
