@@ -615,6 +615,7 @@ const TIMELINE_DOM_WINDOW = 80;
 const markdownResultCache = new Map();
 const MAX_MARKDOWN_CACHE_BYTES = 4 * 1024 * 1024;
 let markdownResultCacheBytes = 0;
+let streamingMarkdownCache = null;
 let promptDraftPersistTimer = null;
 
 const SESSION_RENAME = globalThis.CodexWebLazyFeature.createFeature({
@@ -3021,20 +3022,20 @@ function composerStatusTone() {
   return state.statusTone;
 }
 
-function exceedsMessageRenderBudget(text, markdown = true, html = null) {
+function exceedsMessageRenderBudget(text, markdown = true, html = null, streaming = false) {
   if (typeof text !== 'string') return false;
   if (text.length > MESSAGE_RENDER_LIMIT) return true;
   if (!markdown || text.length < 200) return false;
   // Bound the actual markup, not blank lines or literal pipes in a report.
   // Both parsing and cached HTML remain bounded by MESSAGE_RENDER_LIMIT.
   let elements = 0;
-  for (const _ of (html ?? renderMarkdown(text)).matchAll(/<[a-z][^>]*>/gu)) if (++elements > 1024) return true;
+  for (const _ of (html ?? (streaming ? renderStreamingMarkdown(text) : renderMarkdown(text))).matchAll(/<[a-z][^>]*>/gu)) if (++elements > 1024) return true;
   return false;
 }
 
 function largeMessagePreview(item) {
   if (!item) return null;
-  if (!largeMessagePreviews.has(item)) largeMessagePreviews.set(item, exceedsMessageRenderBudget(item.text, item.role !== 'user' && item.streaming !== true)
+  if (!largeMessagePreviews.has(item)) largeMessagePreviews.set(item, exceedsMessageRenderBudget(item.text, item.role !== 'user', null, item.streaming === true)
     ? item.text.slice(0, 768).split(/\r\n?|\n/u, 12).join('\n').replace(/[\uD800-\uDBFF]$/u, '') : null);
   return largeMessagePreviews.get(item);
 }
@@ -3043,10 +3044,10 @@ function renderTimelineItem(item) {
   if (item.kind === 'message') {
     const excerpt = largeMessagePreview(item);
     const large = excerpt !== null;
-    const usesMarkdown = (item.role === 'assistant' || item.role === 'system') && item.streaming !== true;
+    const usesMarkdown = item.role === 'assistant' || item.role === 'system';
     const display = normalizeTimelineMessageDisplay(item.role, large ? '' : item.text, item.attachments);
     const body = large ? `<p class="message-text" data-message-excerpt>${escapeHtml(excerpt)}</p>` : usesMarkdown
-      ? `<div class="message-text markdown-body">${renderMarkdown(display.text)}</div>`
+      ? `<div class="message-text markdown-body">${item.streaming === true ? renderStreamingMarkdown(display.text) : renderMarkdown(display.text)}</div>`
       : display.text
         ? `<p class="message-text">${escapeHtml(display.text)}</p>`
         : '';
@@ -4695,10 +4696,14 @@ function patchStreamMessage(node, item, previous) {
     if (preview !== oldPreview) excerpt.textContent = preview;
     return true;
   }
-  if (!item.streaming || !previous.streaming) return false;
+  if (!item.streaming && !previous.streaming) return false;
   const textNode = node.querySelector?.('.message-text'), nextText = typeof item.text === 'string' ? item.text.trim() : '';
-  if (!textNode || textNode.classList?.contains('markdown-body') || item.attachments?.length
-    || node.querySelector?.('.message-attachments') || !nextText) return false;
+  if (!textNode || item.attachments?.length || node.querySelector?.('.message-attachments') || !nextText) return false;
+  if (textNode.classList?.contains('markdown-body')) {
+    const html = item.streaming === true ? renderStreamingMarkdown(nextText) : renderMarkdown(nextText);
+    if (textNode.innerHTML !== html) textNode.innerHTML = html;
+    return true;
+  }
   textNode.textContent = nextText;
   return true;
 }
@@ -12461,6 +12466,17 @@ function shorten(value, maxLength) {
   return `${text.slice(0, maxLength - 1)}…`;
 }
 
+function renderStreamingMarkdown(value) {
+  const text = String(value || '');
+  const shared = isShareContext();
+  if (streamingMarkdownCache && streamingMarkdownCache.text === text && streamingMarkdownCache.shared === shared) {
+    return streamingMarkdownCache.html;
+  }
+  const html = MARKDOWN_RENDERER.renderMarkdown(text, { documentMode: false });
+  streamingMarkdownCache = { text, shared, html };
+  return html;
+}
+
 function renderMarkdown(value, documentMode = false) {
   const text = String(value || '');
   const shared = isShareContext();
@@ -12491,6 +12507,7 @@ function renderMarkdown(value, documentMode = false) {
 function clearMarkdownCache() {
   markdownResultCache.clear();
   markdownResultCacheBytes = 0;
+  streamingMarkdownCache = null;
 }
 
 function canRenderSessionFileLink(value) {

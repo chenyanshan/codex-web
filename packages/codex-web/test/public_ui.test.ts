@@ -20559,3 +20559,43 @@ test('session list omits transient restoring-connection banner while keeping ret
   assert.match(failedHtml, /Connection could not be restored\.|retry-auth-button/u);
   assert.doesNotMatch(failedHtml, /Restoring connection/u);
 });
+
+test('streaming assistant messages render markdown consistently across delta and sync transitions without flickering', async () => {
+  const { api, context } = await loadAppHarness({ viewportWidth: 1280, desktopPointer: true });
+  api.state.authSession = { id: 'auth_stream_md', principal: { mode: 'single', isAdmin: true } };
+  api.state.view = 'chat';
+  api.state.sessionId = 'session_stream_md';
+  api.state.currentSession = { id: api.state.sessionId, cwd: '/repo', settings: { metadata: {} } };
+  api.state.pendingTurn = true;
+  api.state.turnId = 'turn_stream_md';
+  const streamingMarkdown = '**4. Deploy** with `test.baseUrl`\n\n```groovy\nstage("Test") {';
+  api.state.timeline = [{ id: 'reply', kind: 'message', role: 'assistant', label: 'Assistant', text: streamingMarkdown, streaming: true }];
+  api.render();
+  const initialHtml = context.document.querySelector('#app').innerHTML;
+  assert.match(initialHtml, /class="message-text markdown-body"/u);
+  assert.match(initialHtml, /<strong>4\. Deploy<\/strong>/u);
+  assert.match(initialHtml, /<code>test\.baseUrl<\/code>/u);
+  assert.match(initialHtml, /<pre><code>stage\(&quot;Test&quot;\) \{/u);
+
+  const timeline = context.document.querySelector('#timeline');
+  const markdownNode = { innerHTML: '', classList: { contains: (name) => name === 'markdown-body' } };
+  const original = {
+    matches: (selector) => selector === '.message-card',
+    querySelector: (selector) => selector === '.message-text' ? markdownNode : null,
+    getAttribute: (name) => name === 'data-timeline-id' ? 'reply' : null,
+  };
+  timeline.querySelector = (selector) => selector === '[data-timeline-id="reply"]' ? original : null;
+  timeline.querySelectorAll = (selector) => selector === '[data-timeline-id]' ? [original] : [];
+  context.document.createElement = (tag) => tag === 'template' ? { content: {} } : { className: '', innerHTML: '' };
+
+  // Mid-stream sync clears streaming=false while next delta sets streaming=true again; both patch in place as Markdown.
+  api.replaceTimelineEntry(0, { ...api.state.timeline[0], streaming: false });
+  assert.equal(api.refreshChatDynamicUi({ dirtyEntryIds: ['reply'] }), true);
+  assert.match(markdownNode.innerHTML, /<strong>4\. Deploy<\/strong>/u);
+  const syncedHtml = markdownNode.innerHTML;
+  api.replaceTimelineEntry(0, { ...api.state.timeline[0], text: `${streamingMarkdown}\n  timeout(15)\n}\n\`\`\``, streaming: true });
+  assert.equal(api.refreshChatDynamicUi({ dirtyEntryIds: ['reply'] }), true);
+  assert.notEqual(markdownNode.innerHTML, syncedHtml);
+  assert.match(markdownNode.innerHTML, /timeout\(15\)/u);
+  assert.match(markdownNode.innerHTML, /<strong>4\. Deploy<\/strong>/u);
+});
