@@ -28,6 +28,8 @@ export async function startServer(this: CodexAppClient): Promise<void> {
         this.connected = false;
         this.socket?.close();
         this.socket = null;
+        this.pendingApprovals.clear();
+        this.approvedExecutions.clear();
         this.rejectPending(new AppServerObservationInterruptedError('Codex app-server initialization failed'));
         throw error;
       }
@@ -69,6 +71,7 @@ export async function startServer(this: CodexAppClient): Promise<void> {
       autolaunch: this.autolaunch,
       launchCommand: this.launchCommand,
     });
+    this.child.stdout?.resume();
     this.child.stderr?.on('data', (chunk) => {
       const text = String(chunk).trim();
       if (text) {

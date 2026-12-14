@@ -20,7 +20,7 @@ test.beforeEach(async ({ page }, info) => {
   });
   await page.goto('/');
   await page.locator('button[data-session-id="session_browser_fixture"]').click();
-  await expect(page.locator('.composer-status')).toContainText('等待审批');
+  await expect(page.locator('.composer-status')).toContainText('待审批');
 });
 
 test('streamed tool output preserves existing message nodes and draft while details update', async ({ page }, info) => {

@@ -132,3 +132,90 @@ test('canonical matching preserves forward preference and fallback for repeated 
   assert.equal(matched[1999].turnId, 'turn_1999');
   assert.equal(scanned, 0, 'matching must not repeatedly scan the candidate array');
 });
+
+test('incremental streaming snapshots reuse unchanged cloned items and avoid full-text dedup keys on canonical rows', () => {
+  const stringifiedIds: string[] = [];
+  const context = vm.createContext({
+    Map,
+    JSON: {
+      stringify(value: any, replacer?: (key: string, value: unknown) => unknown) {
+        if (value && typeof value === 'object' && typeof value.id === 'string') stringifiedIds.push(value.id);
+        return JSON.stringify(value, replacer);
+      },
+    },
+    CodexWebTimelineReconciliation: {
+      preferVersion: (_prev: unknown, next: unknown) => next,
+      transientDuplicate: () => false,
+    },
+  });
+  vm.runInContext(source, context);
+  const model = context.CodexWebTimelineModel.createModel({
+    MAX_TIMELINE_CACHE_ITEMS: 80,
+    MAX_TIMELINE_CACHE_MAP_ITEMS: 24,
+    MAX_TIMELINE_ITEM_TEXT: 12000,
+    MAX_TIMELINE_SUMMARY_TEXT: 4000,
+    MAX_TIMELINE_SUMMARY_ARRAY_ITEMS: 24,
+    MAX_TIMELINE_SUMMARY_OBJECT_KEYS: 32,
+    MAX_TIMELINE_SUMMARY_DEPTH: 4,
+    normalizeStreamCursor: (cursor: unknown) => cursor,
+    isTurnInterruptTimeoutMessage: () => false,
+  });
+  const items = Array.from({ length: 40 }, (_, index) => ({
+    id: `msg_${index}`,
+    kind: 'message',
+    role: 'assistant',
+    meta: 'final',
+    text: `content_${index}`,
+    timeline: { id: `canon_${index}`, generation: 'g1', position: index, version: 1 },
+  }));
+  const cache = new Map();
+  const snap1 = model.takeTimelineCacheSnapshot(items, 1);
+  cache.set('s1', { timeline: snap1.timeline, history: snap1.timeline });
+  model.serializeTimelineCache(cache, 3);
+  stringifiedIds.length = 0;
+
+  // Update only the last streaming message; the 39 unchanged items must reuse fragments.
+  const nextItems = [...items.slice(0, -1), { ...items[39], text: 'content_39_updated', streaming: true }];
+  const snap2 = model.takeTimelineCacheSnapshot(nextItems, 2);
+  cache.set('s1', { timeline: snap2.timeline, history: snap2.timeline });
+  const serialized = JSON.parse(model.serializeTimelineCache(cache, 3));
+  assert.equal(serialized.entries[0].timeline[39].text, 'content_39_updated');
+  assert.deepEqual(stringifiedIds, ['msg_39'], `expected only changed item to stringify, got ${stringifiedIds.length} items`);
+
+  let textReads = 0;
+  const canonicalWithGetter = [{
+    id: 'canon_getter',
+    kind: 'message',
+    role: 'assistant',
+    meta: 'final',
+    timeline: { id: 'canon_getter', generation: 'g1', position: 0, version: 1 },
+    get text() { textReads++; return 'huge'; },
+  }];
+  model.dedupeTimelineProjectionEntries(canonicalWithGetter, { shareRecords: true });
+  assert.equal(textReads, 0, 'canonical deduplication must not read full message text');
+});
+
+test('pruneWorkMaps bounds oversized completed batches even inside a single protected active turn', () => {
+  const { model } = fixture();
+  const batches = new Map();
+  const approvals = new Map();
+  for (let index = 0; index < 150; index++) {
+    batches.set(`b_${index}`, {
+      batchId: `b_${index}`,
+      turnId: 'live',
+      status: 'completed',
+      summary: { output: 'x'.repeat(40_000) },
+    });
+    approvals.set(`a_${index}`, { turnId: 'live', resolved: true });
+  }
+  batches.set('b_running', { batchId: 'b_running', turnId: 'live', status: 'running', summary: { output: 'active' } });
+  approvals.set('a_pending', { turnId: 'live', resolved: false });
+
+  const removed = model.pruneWorkMaps(batches, approvals, new Set(['live']), new Set());
+  assert.ok(removed && removed.size > 0);
+  assert.ok(batches.size <= 120, `expected <= 120 batches, got ${batches.size}`);
+  const retainedBytes = [...batches.values()].reduce((sum, batch) => sum + (batch.summary?.output?.length || 0) * 2, 0);
+  assert.ok(retainedBytes <= 4 * 1024 * 1024, `expected <= 4 MiB retained work, got ${retainedBytes}`);
+  assert.ok(batches.has('b_running'), 'running batch must survive');
+  assert.ok(approvals.size <= 120 && approvals.has('a_pending'), 'resolved approvals bounded while pending survives');
+});

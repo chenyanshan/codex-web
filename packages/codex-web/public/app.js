@@ -481,6 +481,8 @@ let streamRecoveryPromise = null;
 let streamRecoveryKey = '';
 let sessionReconcileKey = '';
 let sessionReconcileRetry = { owner: '', failures: 0, after: 0 };
+let timelineGapRecovery = { owner: '', turnId: '', failures: 0, after: 0, pending: false, timer: null };
+const liveWorkParts = new WeakMap();
 let timelineRevision = 0;
 let timelineContentRevision = 0;
 let submissionDeliveryRevision = 0;
@@ -561,6 +563,7 @@ const SESSION_READING = globalThis.CodexWebSessionReading.createController({
 function cancelSessionOpen() {
   CARD_POPOVER.close();
   sessionNavigationGeneration++;
+  clearTimelineGapRecovery();
   backgroundSessionAttentionRequest?.controller.abort();
   backgroundSessionAttentionRequest = null;
   MESSAGE_PREVIEW.disposeAll(); dismissWorkDetails(); clearMarkdownCache(); loadSessionOpenData.cancel(); SESSION_READING.flush();
@@ -3035,8 +3038,12 @@ function exceedsMessageRenderBudget(text, markdown = true, html = null, streamin
 
 function largeMessagePreview(item) {
   if (!item) return null;
-  if (!largeMessagePreviews.has(item)) largeMessagePreviews.set(item, exceedsMessageRenderBudget(item.text, item.role !== 'user', null, item.streaming === true)
-    ? item.text.slice(0, 768).split(/\r\n?|\n/u, 12).join('\n').replace(/[\uD800-\uDBFF]$/u, '') : null);
+  if (!largeMessagePreviews.has(item)) {
+    const text = typeof item.text === 'string' && item.text.length <= MESSAGE_RENDER_LIMIT && item.role !== 'user' && item.streaming === true
+      ? item.text.trim() : item.text;
+    largeMessagePreviews.set(item, exceedsMessageRenderBudget(text, item.role !== 'user', null, item.streaming === true)
+      ? item.text.slice(0, 768).split(/\r\n?|\n/u, 12).join('\n').replace(/[\uD800-\uDBFF]$/u, '') : null);
+  }
   return largeMessagePreviews.get(item);
 }
 
@@ -6911,8 +6918,6 @@ async function streamTurnEvents(turnId, options = {}) {
       return;
     }
     state.lastTurnEventAt = Date.now();
-    streamReconnectAttempt = 0;
-    cancelStreamReconnect();
     for (const line of frame.split(/\r?\n/u)) {
       if (!line || line.startsWith(':')) {
         continue;
@@ -6933,10 +6938,15 @@ async function streamTurnEvents(turnId, options = {}) {
     try {
       const rawPayload = JSON.parse(dataLines.join('\n'));
       if (eventName === 'control') {
+        const previousSequence = state.lastTurnEventSequence;
         const resetApplied = await applyTurnStreamControl(rawPayload, turnId, activeStreamController, {
           alreadyHydrated: hydratedForStreamReset,
         });
         if (resetApplied) {
+          if (state.lastTurnEventSequence != null && (previousSequence == null || Number(state.lastTurnEventSequence) > Number(previousSequence))) {
+            streamReconnectAttempt = 0;
+            cancelStreamReconnect();
+          }
           assistantEntry = null;
           reconciledReplayedAssistant = true;
           hydratedForStreamReset = true;
@@ -6977,6 +6987,8 @@ async function streamTurnEvents(turnId, options = {}) {
       }
       assistantEntry = applyTurnEvent(payload, assistantEntry);
       if (payload.timelineRecoveryRequired) { controller.abort(); resetFrame(); return; }
+      streamReconnectAttempt = 0;
+      cancelStreamReconnect();
       if (Number.isFinite(sequence) && !isCachedAuthPrincipalPending()) state.lastTurnEventSequence = sequence;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -7717,11 +7729,12 @@ function upsertAssistantProjection(event, { final = false } = {}) {
     event.timelineRecoveryRequired = true;
     state.timelineProjectionComplete = false;
     state.lastTurnEventSequence = null;
-    const owner = recoveryOwnerKey();
-    void reconcileCurrentSessionInBackground({ forceDetail: true }).then(() => {
-      if (owner === recoveryOwnerKey()) connectActiveTurnStream({ forceReconnect: true });
-    });
+    scheduleTimelineGapRecovery(turnId);
     return current;
+  }
+  if (event.timeline && timelineGapRecovery.owner === recoveryOwnerKey() && (!timelineGapRecovery.turnId || timelineGapRecovery.turnId === turnId)) {
+    timelineGapRecovery.failures = 0;
+    timelineGapRecovery.after = 0;
   }
   const hasDeltaContract = Object.prototype.hasOwnProperty.call(event || {}, 'delta')
     || typeof event?.eventType === 'string';
@@ -7868,26 +7881,36 @@ function mergeWorkSummaryPatch(currentSummary, patchSummary) {
   const patch = patchSummary && typeof patchSummary === 'object' ? patchSummary : {};
   if (!Object.keys(patch).length) return current;
   const merged = { ...current, ...patch };
+  const prevParts = liveWorkParts.get(current);
+  let nextParts = null;
   for (const key of ['output', 'stdout', 'stderr']) {
     const delta = typeof patch[`${key}Delta`] === 'string' ? patch[`${key}Delta`] : '';
     if (!delta || typeof patch[key] === 'string') {
+      if (typeof patch[key] !== 'string' && prevParts?.[key]) (nextParts ||= {})[key] = prevParts[key];
       continue;
     }
     const previous = typeof current[key] === 'string' ? current[key] : '';
-    merged[key] = truncateLiveWorkText(`${previous}${delta}`);
+    const updated = mergeLiveWorkText(previous, delta, prevParts?.[key]);
+    merged[key] = updated.value;
+    if (updated.parts) (nextParts ||= {})[key] = updated.parts;
   }
+  if (nextParts) liveWorkParts.set(merged, nextParts);
   return merged;
 }
 
-function truncateLiveWorkText(value) {
-  const maxCharacters = 256 * 1024;
-  if (value.length <= maxCharacters) {
-    return value;
+function mergeLiveWorkText(previous, delta, parts) {
+  const max = 256 * 1024, marker = '\n...[truncated]...\n', content = max - marker.length;
+  const head = Math.floor(content * 0.6), tailMax = content - head, keep = tailMax - 16384;
+  if (parts) {
+    let tail = delta.length >= tailMax ? delta.slice(-keep) : parts.tail + delta;
+    if (tail.length > tailMax) tail = tail.slice(-keep);
+    const next = { head: parts.head, tail };
+    return { value: next.head + tail, parts: next };
   }
-  const marker = '\n...[truncated]...\n';
-  const contentLength = maxCharacters - marker.length;
-  const headLength = Math.floor(contentLength * 0.6);
-  return `${value.slice(0, headLength)}${marker}${value.slice(-(contentLength - headLength))}`;
+  const combined = `${previous}${delta}`;
+  if (combined.length <= max) return { value: combined, parts: null };
+  const next = { head: `${combined.slice(0, head)}${marker}`, tail: combined.slice(-keep) };
+  return { value: next.head + next.tail, parts: next };
 }
 
 function setWorkStatus(turnId, status) {
@@ -7911,6 +7934,7 @@ function setWorkStatus(turnId, status) {
 }
 
 function resetTurnState() {
+  clearTimelineGapRecovery();
   deferredCanonicalUsers.clear();
   state.timelineProjectionComplete = true;
   clearLocallyStartedTurn();
@@ -12343,9 +12367,40 @@ function clearNetworkTimer(timer) {
   clear(timer);
 }
 
+function clearTimelineGapRecovery() {
+  clearNetworkTimer(timelineGapRecovery.timer);
+  timelineGapRecovery = { owner: '', turnId: '', failures: 0, after: 0, pending: false, timer: null };
+}
+
+function scheduleTimelineGapRecovery(turnId = state.turnId) {
+  const owner = recoveryOwnerKey();
+  const id = String(turnId || '');
+  if (timelineGapRecovery.owner !== owner || timelineGapRecovery.turnId !== id) {
+    clearNetworkTimer(timelineGapRecovery.timer);
+    timelineGapRecovery = { owner, turnId: id, failures: 0, after: 0, pending: false, timer: null };
+  }
+  if (timelineGapRecovery.pending || timelineGapRecovery.timer) return;
+  const start = () => {
+    timelineGapRecovery.timer = null;
+    if (owner !== recoveryOwnerKey() || (id && state.turnId && state.turnId !== id)) return;
+    timelineGapRecovery.pending = true;
+    const attempt = ++timelineGapRecovery.failures;
+    timelineGapRecovery.after = Date.now() + Math.min(30000, 1000 * 2 ** Math.min(attempt - 1, 5));
+    void reconcileCurrentSessionInBackground({ forceDetail: true }).finally(() => {
+      if (timelineGapRecovery.owner === owner && timelineGapRecovery.turnId === id) timelineGapRecovery.pending = false;
+    }).then(() => {
+      if (owner === recoveryOwnerKey() && (!id || !state.turnId || state.turnId === id)) connectActiveTurnStream({ forceReconnect: true });
+    });
+  };
+  const wait = timelineGapRecovery.after - Date.now();
+  if (wait > 0) timelineGapRecovery.timer = scheduleNetworkTimer(start, wait);
+  else start();
+}
+
 function stopStream({ preserveRetryState = false } = {}) {
   if (!preserveRetryState) {
     cancelStreamReconnect();
+    clearTimelineGapRecovery();
     streamReconnectAttempt = 0;
   }
   if (state.streamAbortController) {

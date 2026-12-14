@@ -8110,22 +8110,30 @@ export async function streamTurnEvents({
     };
   };
 
-  const waitForDrainOrClose = (): Promise<void> => new Promise((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      response.off('drain', finish);
-      response.off('close', finish);
-      response.off('error', finish);
-      resolve();
-    };
-    response.once('drain', finish);
-    response.once('close', finish);
-    response.once('error', finish);
-  });
+  let wakeDrain: (() => void) | null = null;
+  const waitForDrainOrClose = (): Promise<void> => {
+    if (closed || response.closed || response.destroyed || response.writableEnded) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (wakeDrain === finish) wakeDrain = null;
+        response.off('drain', finish);
+        response.off('close', finish);
+        response.off('error', finish);
+        resolve();
+      };
+      wakeDrain = finish;
+      response.once('drain', finish);
+      response.once('close', finish);
+      response.once('error', finish);
+    });
+  };
 
   const authorization = createStreamAuthorization(async () => await streamAuthorization.get(response)?.(turnId) ?? true, authorizationDeadline, Date.now, () => streamAuthorizationRevision.get(response)?.());
   const writeChunk = async (chunk: string): Promise<boolean> => {
@@ -8147,7 +8155,8 @@ export async function streamTurnEvents({
 
   const writeEvent = async (entry: CodexWebStoredEvent): Promise<void> => {
     const threadId = runtime.threadIdForTurn?.(turnId);
-    const generation = threadId && runtime.getTimelineGeneration?.(threadId) || entry.event.timelineCheckpoint?.generation;
+    const generation = (threadId ? (runtime.getTimelineGeneration?.(threadId) ?? runtime.getTimelineCheckpoint?.(threadId)?.generation) : undefined)
+      || entry.event.timelineCheckpoint?.generation || entry.event.timeline?.generation;
     if (generation && sentTimelineGeneration && generation !== sentTimelineGeneration) {
       const control = snapshotControl(readReplay(null, runtime.eventBus?.epoch), 'timeline_generation_changed');
       snapshotThroughSequence = Math.max(snapshotThroughSequence, control.throughSequence);
@@ -8205,6 +8214,8 @@ export async function streamTurnEvents({
         }
         break;
       }
+    } catch {
+      cleanup();
     } finally {
       flushingLiveEvents = false;
       if (!closed && (slowConsumerResetPending || liveEvents.length > 0 || heartbeatPending)) {
@@ -8258,6 +8269,9 @@ export async function streamTurnEvents({
     void flushLiveEvents();
   };
 
+  if (request.destroyed || response.closed || response.destroyed || response.writableEnded) {
+    return;
+  }
   const unsubscribe = runtime.subscribeToTurn(turnId, (entry) => {
     if (replaying) {
       if (slowConsumerResetPending) return;
@@ -8281,11 +8295,16 @@ export async function streamTurnEvents({
   });
 
   let unsubscribeReset: (() => void) | undefined;
+  let closeStreamMetric: (() => void) | undefined;
   const cleanup = () => {
     if (closed) {
       return;
     }
     closed = true;
+    wakeDrain?.();
+    wakeDrain = null;
+    closeStreamMetric?.();
+    closeStreamMetric = undefined;
     privateStreamChecks.delete(checkAuthorization);
     if (authorizationTimer) clearInterval(authorizationTimer);
     if (expiryTimer) clearTimeout(expiryTimer);
@@ -8344,41 +8363,47 @@ export async function streamTurnEvents({
     throw error;
   }
 
-  response.writeHead(200, {
-    'Content-Type': 'text/event-stream; charset=utf-8',
-    'Cache-Control': 'no-cache, no-store, must-revalidate, no-transform',
-    Connection: 'keep-alive',
-    'X-Accel-Buffering': 'no',
-    'X-Codex-Event-Epoch': replay.epoch,
-    'X-Codex-Event-Reset': replay.reset ? 'true' : 'false',
-  });
-  response.flushHeaders();
-  responseMetricFinish.get(response)?.(200);
-  const closeStreamMetric = responseMetrics.get(response)?.streamOpened();
-  if (closeStreamMetric) response.once('close', closeStreamMetric);
+  try {
+    response.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-store, must-revalidate, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+      'X-Codex-Event-Epoch': replay.epoch,
+      'X-Codex-Event-Reset': replay.reset ? 'true' : 'false',
+    });
+    response.flushHeaders();
+    responseMetricFinish.get(response)?.(200);
+    closeStreamMetric = responseMetrics.get(response)?.streamOpened();
 
-  const initialControl = snapshotControl(replay);
-  snapshotThroughSequence = initialControl.throughSequence;
-  if (!await writeChunk(initialControl.frame)) {
-    cleanup();
-    return;
-  }
+    const initialControl = snapshotControl(replay);
+    snapshotThroughSequence = initialControl.throughSequence;
+    if (!await writeChunk(initialControl.frame)) {
+      cleanup();
+      return;
+    }
 
-  for (const entry of replay.events) {
-    await writeEvent(entry);
-  }
-  replaying = false;
-  for (const entry of pendingLiveEvents) {
-    enqueueLiveEvent(entry);
-  }
-  pendingLiveEvents.length = 0;
-  pendingLiveBytes = 0;
-  if (closed) return;
-  heartbeat = setInterval(() => {
-    heartbeatPending = true;
+    for (const entry of replay.events) {
+      if (closed) break;
+      await writeEvent(entry);
+    }
+    replaying = false;
+    for (const entry of pendingLiveEvents) {
+      enqueueLiveEvent(entry);
+    }
+    pendingLiveEvents.length = 0;
+    pendingLiveBytes = 0;
+    if (closed) return;
+    heartbeat = setInterval(() => {
+      heartbeatPending = true;
+      void flushLiveEvents();
+    }, 15_000);
+    heartbeat.unref?.();
     void flushLiveEvents();
-  }, 15_000);
-  void flushLiveEvents();
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
 }
 
 function legacyTurnEventReplay(

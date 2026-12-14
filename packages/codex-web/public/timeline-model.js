@@ -55,6 +55,7 @@
     const workCopies = new WeakMap();
     const serializedCaches = new WeakMap();
     const retainedWorkSizes = new WeakMap();
+    const clonedTimelineItems = new WeakMap();
 
 function retainedWorkBytes(value) {
   if (!value || typeof value !== 'object') return typeof value === 'string' ? value.length * 2 : 0;
@@ -66,9 +67,9 @@ function retainedWorkBytes(value) {
 }
 
 function pruneWorkMaps(batches, approvals, protectedTurns, terminalTurnIds) {
+  const isTerminalBatch = value => ['completed', 'failed', 'interrupted'].includes(value?.status);
   const eligible = value => value?.turnId && !protectedTurns.has(value.turnId)
-    && (terminalTurnIds.has(value.turnId) || value.resolved === true
-      || ['completed', 'failed', 'interrupted'].includes(value.status));
+    && (terminalTurnIds.has(value.turnId) || value.resolved === true || isTerminalBatch(value));
   let bytes = 0;
   for (const batch of batches.values()) bytes += retainedWorkBytes(batch);
   let changed = false;
@@ -79,10 +80,28 @@ function pruneWorkMaps(batches, approvals, protectedTurns, terminalTurnIds) {
     bytes -= retainedWorkBytes(batch);
     batches.delete(id); removed.add(id); changed = true;
   }
+  if (batches.size > 120 || bytes > 4 * 1024 * 1024) {
+    const newestProtected = new Map();
+    for (const [id, batch] of batches) if (batch?.turnId && protectedTurns.has(batch.turnId)) newestProtected.set(batch.turnId, id);
+    const keepIds = new Set(newestProtected.values());
+    for (const [id, batch] of batches) {
+      if (batches.size <= 120 && bytes <= 4 * 1024 * 1024) break;
+      if (!isTerminalBatch(batch) || keepIds.has(id)) continue;
+      bytes -= retainedWorkBytes(batch);
+      batches.delete(id); removed.add(id); changed = true;
+    }
+  }
   for (const [id, approval] of approvals) {
     if (approvals.size <= 120) break;
     if (approval.resolved !== true || !eligible(approval)) continue;
     approvals.delete(id); changed = true;
+  }
+  if (approvals.size > 120) {
+    for (const [id, approval] of approvals) {
+      if (approvals.size <= 120) break;
+      if (approval.resolved !== true) continue;
+      approvals.delete(id); changed = true;
+    }
   }
   return changed ? removed : null;
 }
@@ -295,7 +314,7 @@ function sanitizeCacheValue(value, depth = 0) {
 }
 
 function cloneTimelineEntries(entries) {
-  return dedupeTimelineProjectionEntries(Array.isArray(entries) ? entries : [])
+  return dedupeTimelineProjectionEntries(Array.isArray(entries) ? entries : [], { shareRecords: true })
     .filter((item) => item?.kind !== 'work')
     .slice(-MAX_TIMELINE_CACHE_ITEMS)
     .map(cloneTimelineItem)
@@ -310,12 +329,22 @@ function cloneTimelineItem(item) {
   if (!item || typeof item !== 'object') {
     return null;
   }
+  const cached = clonedTimelineItems.get(item);
+  if (cached && cached.text === item.text && cached.meta === item.meta
+    && cached.streaming === item.streaming && cached.lifecycle === item.lifecycle
+    && cached.deliveryLabel === item.deliveryLabel && cached.contentPreview === item.contentPreview) {
+    return cached.clone;
+  }
   const clone = { ...item };
   if (clone.submissionId && !clone.clientMessageId && globalThis.CodexWebSubmissionIdentity) clone.clientMessageId = globalThis.CodexWebSubmissionIdentity.clientMessageId(clone.submissionId);
   if (typeof clone.text === 'string' && clone.text.length > MAX_TIMELINE_ITEM_TEXT) {
     clone.text = `${clone.text.slice(0, MAX_TIMELINE_ITEM_TEXT)}...`;
     clone.contentPreview = true;
   }
+  clonedTimelineItems.set(item, {
+    clone, text: item.text, meta: item.meta, streaming: item.streaming,
+    lifecycle: item.lifecycle, deliveryLabel: item.deliveryLabel, contentPreview: item.contentPreview,
+  });
   return clone;
 }
 
@@ -522,43 +551,46 @@ function dedupeTimelineProjectionEntries(entries, { legacyProviderIds = false, s
     Boolean(item)
     && !(item?.kind === 'message' && item.role === 'system' && isTurnInterruptTimeoutMessage(item.text))
   ));
-  const actualFinalKeys = new Set(source.flatMap((item) => {
-    const turnId = timelineTurnId(item);
-    const meta = String(item?.meta || '').trim().toLowerCase();
-    const final = item?.kind === 'message'
-      && item.role === 'assistant'
-      && (meta === 'final' || meta === 'final_answer' || String(item.id || '').endsWith('_final'));
-    return final && turnId && item.text ? [`${turnId}\u0000${item.text}`] : [];
-  }));
+  let actualFinalKeys = null;
+  const getActualFinalKeys = () => {
+    if (actualFinalKeys) return actualFinalKeys;
+    actualFinalKeys = new Set();
+    for (const item of source) {
+      const turnId = timelineTurnId(item);
+      const meta = String(item?.meta || '').trim().toLowerCase();
+      if (item?.kind === 'message' && item.role === 'assistant'
+        && (meta === 'final' || meta === 'final_answer' || String(item.id || '').endsWith('_final'))
+        && turnId && item.text) actualFinalKeys.add(`${turnId}\u0000${item.text}`);
+    }
+    return actualFinalKeys;
+  };
   const result = [];
   const indexes = new Map();
   for (const original of source) {
     let item = shareRecords ? original : { ...original };
-    const turnId = timelineTurnId(item);
-    const finalKey = item?.kind === 'message' && item.role === 'assistant' && turnId && item.text
-      ? `${turnId}\u0000${item.text}`
-      : '';
-    const semanticKey = timelineSemanticProjectionKey(item, turnId);
-    const key = item.timeline?.id ? `canonical:${item.timeline.id}`
-      : !legacyProviderIds && item.itemId && turnId ? `item:${turnId}\u0000${item.itemId}`
-      : finalKey && actualFinalKeys.has(finalKey)
-      ? `final:${finalKey}`
-      : semanticKey
-        ? semanticKey
-      : item.projectionKey
-        ? `projection:${item.projectionKey}`
-        : item.id
-          ? `id:${item.id}`
-          : '';
-    if (finalKey && actualFinalKeys.has(finalKey) && !item.itemId && !item.timeline?.id) {
-      item = {
-        ...item,
-        id: assistantTimelineEntryId(turnId, '', 'final_answer', true),
-        turnId,
-        meta: 'final',
-        lifecycle: 'completed',
-        streaming: false,
-      };
+    const turnId = item.timeline?.id ? '' : timelineTurnId(item);
+    let key = '';
+    if (item.timeline?.id) key = `canonical:${item.timeline.id}`;
+    else if (!legacyProviderIds && item.itemId && turnId) key = `item:${turnId}\u0000${item.itemId}`;
+    else {
+      const finalKey = item?.kind === 'message' && item.role === 'assistant' && turnId && item.text
+        ? `${turnId}\u0000${item.text}` : '';
+      if (finalKey && getActualFinalKeys().has(finalKey)) {
+        key = `final:${finalKey}`;
+        if (!item.itemId) {
+          item = {
+            ...item,
+            id: assistantTimelineEntryId(turnId, '', 'final_answer', true),
+            turnId,
+            meta: 'final',
+            lifecycle: 'completed',
+            streaming: false,
+          };
+        }
+      } else {
+        key = timelineSemanticProjectionKey(item, turnId)
+          || (item.projectionKey ? `projection:${item.projectionKey}` : item.id ? `id:${item.id}` : '');
+      }
     }
     if (key && indexes.has(key)) {
       result[indexes.get(key)] = globalThis.CodexWebTimelineReconciliation.preferVersion(result[indexes.get(key)], item);

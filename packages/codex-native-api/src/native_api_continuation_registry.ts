@@ -41,6 +41,7 @@ export interface CodexNativeApiContinuationRegistry {
 }
 
 const DEFAULT_CONTINUATION_TTL_MS = 30 * 60 * 1000;
+const DEFAULT_MAX_CONTINUATION_ENTRIES = 1024;
 
 export class InMemoryCodexNativeApiContinuationRegistry implements CodexNativeApiContinuationRegistry {
   private readonly entries = new Map<string, CodexNativeApiContinuationEntry>();
@@ -49,17 +50,24 @@ export class InMemoryCodexNativeApiContinuationRegistry implements CodexNativeAp
 
   private readonly ttlMs: number;
 
+  private readonly maxEntries: number;
+
   constructor({
     now = () => Date.now(),
     ttlMs = DEFAULT_CONTINUATION_TTL_MS,
+    maxEntries = DEFAULT_MAX_CONTINUATION_ENTRIES,
   }: {
     now?: () => number;
     ttlMs?: number;
+    maxEntries?: number;
   } = {}) {
     this.now = now;
     this.ttlMs = Number.isFinite(ttlMs) && Number(ttlMs) > 0
       ? Number(ttlMs)
       : DEFAULT_CONTINUATION_TTL_MS;
+    this.maxEntries = Number.isFinite(maxEntries) && Number(maxEntries) >= 1
+      ? Math.floor(Number(maxEntries))
+      : DEFAULT_MAX_CONTINUATION_ENTRIES;
   }
 
   describe(): CodexNativeApiContinuationRegistryDescriptor {
@@ -116,7 +124,13 @@ export class InMemoryCodexNativeApiContinuationRegistry implements CodexNativeAp
       lastUsedAt: Number.isFinite(entry.lastUsedAt) ? Number(entry.lastUsedAt) : now,
       expiryAt: Number.isFinite(entry.expiryAt) ? Number(entry.expiryAt) : now + this.ttlMs,
     };
+    this.entries.delete(responseId);
     this.entries.set(responseId, stored);
+    while (this.entries.size > this.maxEntries) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
     return cloneEntry(stored);
   }
 
@@ -137,6 +151,7 @@ export class InMemoryCodexNativeApiContinuationRegistry implements CodexNativeAp
     const now = this.now();
     entry.lastUsedAt = now;
     entry.expiryAt = now + this.ttlMs;
+    this.entries.delete(key);
     this.entries.set(key, entry);
     return {
       status: 'found',

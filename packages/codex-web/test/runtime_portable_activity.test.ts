@@ -25,7 +25,7 @@ test('portable events survive replay but remain hidden from summary/share audien
   const {client,eventBus,runtime} = fixture();
   const activity:any = {threadId:'thread',turnId:'turn',revision:1,health:{status:'retrying'}};
   client.emit('turn_activity',activity);
-  client.emit('turn_activity',{...activity,revision:2});
+  client.emit('turn_activity',{...activity,revision:2,health:{status:'working'}});
   const request:any = {threadId:'thread',turnId:'turn',requestId:'question',status:'pending'};
   client.emit('user_input_request',request);
   client.emit('user_input_updated',{...request,status:'resolved'});

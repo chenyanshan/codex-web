@@ -550,7 +550,11 @@ export class FileIdentityStore {
         const user = state.users.find((item) => item.id === session.userId && item.enabled !== false);
         if (!state.settings.multiUserEnabled || user?.passwordHash !== expectedPasswordHash) throw new Error('Credentials changed during login');
       }
-      state.userSessions = upsertById(state.userSessions, normalized);
+      const cutoff = Date.now();
+      state.userSessions = upsertById(
+        state.userSessions.filter((item) => Date.parse(item.createdAt) + 90 * 86400_000 > cutoff),
+        normalized,
+      );
       await this.writeState(state);
       return normalized;
     });

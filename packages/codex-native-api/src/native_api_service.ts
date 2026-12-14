@@ -58,6 +58,8 @@ export class CodexNativeApiService {
 
   private readonly server: CodexNativeApiServer;
 
+  private readonly ownsDefaultProviderRegistry: boolean;
+
   constructor({
     runtime = new CodexNativeRuntime(),
     providerProfiles,
@@ -80,6 +82,7 @@ export class CodexNativeApiService {
     createResponseId,
   }: CodexNativeApiServiceOptions) {
     const bootstrap = createDefaultCodexNativeProviderBootstrap(env);
+    this.ownsDefaultProviderRegistry = !providerRegistry;
     this.providerProfiles = providerProfiles ?? bootstrap.providerProfiles;
     this.providerRegistry = providerRegistry ?? bootstrap.providerRegistry;
     this.defaultProviderProfileId = normalizeString(defaultProviderProfileId)
@@ -140,6 +143,16 @@ export class CodexNativeApiService {
 
   async stop(): Promise<void> {
     await this.server.stop();
+    if (this.ownsDefaultProviderRegistry) {
+      const stopped = new Set<unknown>();
+      for (const profile of this.providerProfiles.list()) {
+        const plugin = this.resolveProviderPlugin(profile.providerKind) as { stop?: () => Promise<void> } | null;
+        if (plugin && typeof plugin.stop === 'function' && !stopped.has(plugin)) {
+          stopped.add(plugin);
+          await plugin.stop().catch(() => {});
+        }
+      }
+    }
   }
 
   private resolveProviderProfile(): ProviderProfile {

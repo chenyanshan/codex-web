@@ -192,3 +192,32 @@ test('idle network waits do not exhaust the CPU budget but buffered bursts still
   assert.equal(frames, 101);
   assert.ok(yields >= 3, 'ready output keeps a shared cooperative work budget');
 });
+
+test('large chunked SSE frame scans linear text instead of flattening the entire buffer per chunk', async () => {
+  const context: any = { TextDecoder, setTimeout, clearTimeout };
+  vm.runInNewContext(await readFile(new URL('../public/network-recovery.js', import.meta.url), 'utf8'), context);
+  vm.runInNewContext(`
+    const originalExec = RegExp.prototype.exec;
+    globalThis.__execChars = 0;
+    RegExp.prototype.exec = function (input) {
+      globalThis.__execChars += String(input).length;
+      return originalExec.call(this, input);
+    };
+  `, context);
+  const consume = context.CodexWebNetworkRecovery.consumeSse;
+  const payload = `data: ${'a'.repeat(256 * 1024)}`;
+  const raw = encoder.encode(`${payload}\r\n\r\ndata: next\n\n`);
+  const chunks: Uint8Array[] = [];
+  for (let offset = 0; offset < raw.byteLength; offset += 1024) {
+    chunks.push(raw.subarray(offset, offset + 1024));
+  }
+  const stream = source(chunks);
+  const frames: string[] = [];
+  await consume(stream.body, (frame: string) => frames.push(frame));
+  assert.deepEqual(frames, [payload, 'data: next']);
+  assert.ok(
+    context.__execChars <= raw.byteLength * 2,
+    `expected linear regex scan budget <= ${raw.byteLength * 2}, got ${context.__execChars}`,
+  );
+  assert.equal(stream.body.locked, false);
+});

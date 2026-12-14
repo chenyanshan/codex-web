@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -761,5 +762,6 @@ export function isCompletedWorkItemStatus(status: string | null): boolean {
 }
 
 export function buildWorkEventEmissionKey(event: ProviderTurnWorkEvent): string {
-  return `${event.itemId}:${event.type}:${JSON.stringify(event.summary ?? {})}`;
+  const digest = crypto.createHash('sha256').update(JSON.stringify(event.summary ?? {})).digest('hex');
+  return `${event.itemId}:${event.type}:${digest}`;
 }

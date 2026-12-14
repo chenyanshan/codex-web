@@ -20599,3 +20599,163 @@ test('streaming assistant messages render markdown consistently across delta and
   assert.match(markdownNode.innerHTML, /timeout\(15\)/u);
   assert.match(markdownNode.innerHTML, /<strong>4\. Deploy<\/strong>/u);
 });
+
+test('streaming markdown with trailing newline parses once per frame instead of missing cache on trim', async () => {
+  const { api, context } = await loadAppHarness({ viewportWidth: 1280, desktopPointer: true });
+  api.state.authSession = { id: 'auth_md_cache', principal: { mode: 'single', isAdmin: true } };
+  api.state.view = 'chat';
+  api.state.sessionId = 'session_md_cache';
+  api.state.currentSession = { id: api.state.sessionId, cwd: '/repo', settings: { metadata: {} } };
+  api.state.pendingTurn = true;
+  api.state.turnId = 'turn_md_cache';
+  const bodyText = `${'Paragraph with **markdown** and `code`.\n'.repeat(12)}\n`;
+  api.state.timeline = [{ id: 'reply', kind: 'message', role: 'assistant', label: 'Assistant', text: bodyText, streaming: true }];
+  vm.runInContext(`
+    const originalReplace = String.prototype.replace;
+    globalThis.__mdParses = 0;
+    String.prototype.replace = function (pattern, ...rest) {
+      if (pattern instanceof RegExp && pattern.source === '\\\\r\\\\n?' && pattern.flags === 'gu') globalThis.__mdParses++;
+      return originalReplace.call(this, pattern, ...rest);
+    };
+  `, context);
+  api.render();
+  assert.equal(context.__mdParses, 1, `expected single markdown parse for whitespace-padded streaming text, got ${context.__mdParses}`);
+});
+
+test('live work output truncation keeps rolling tail linear without repeatedly copying the fixed head', async () => {
+  const { api, context } = await loadAppHarness();
+  vm.runInContext(`
+    const originalSlice = String.prototype.slice;
+    globalThis.__sliceChars = 0;
+    String.prototype.slice = function (...args) {
+      const result = originalSlice.apply(this, args);
+      globalThis.__sliceChars += result.length;
+      return result;
+    };
+  `, context);
+  const delta = '0123456789abcdef'.repeat(128); // 2048 chars
+  for (let index = 0; index < 200; index++) {
+    api.applyTurnEvent({
+      type: 'batch.updated',
+      turnId: 'turn_work_linear',
+      batchId: 'batch_work_linear',
+      summary: { outputDelta: index === 0 ? `HEAD_START_${delta}` : index === 199 ? `${delta}_TAIL_END` : delta },
+    }, null, { deferPresentation: true });
+  }
+  const output = api.state.batches.get('batch_work_linear')?.summary?.output || '';
+  assert.ok(output.length <= 256 * 1024, `output length ${output.length} exceeded 256 KiB`);
+  assert.ok(output.startsWith('HEAD_START_'));
+  assert.ok(output.includes('\n...[truncated]...\n'));
+  assert.ok(output.endsWith('_TAIL_END'));
+  // Naive per-delta truncation over ~72 overflowing deltas slices ~72 * 262 KiB (~18.9M chars);
+  // rolling tail slack trims once per 16 KiB (~10 trims * 88 KiB < 2M chars).
+  assert.ok(context.__sliceChars < 3_000_000, `expected bounded rolling tail slice work, got ${context.__sliceChars} chars`);
+});
+
+test('canonical timeline version gaps coalesce and back off instead of fanning out or spinning at zero delay', async () => {
+  let reconciles = 0;
+  let streamConnects = 0;
+  const scheduledDelays: number[] = [];
+  const { api, context } = await loadAppHarness({
+    fetch: async (path: string) => {
+      if (path.includes('/events')) {
+        streamConnects++;
+        return { ok: true, status: 200, headers: { get: () => '' }, body: new ReadableStream({ start(c) { c.close(); } }) };
+      }
+      if (path === '/api/sessions/s_gap' || path.includes('/status')) {
+        reconciles++;
+        return { ok: true, status: 200, json: async () => ({ session: { id: 's_gap', activeTurnId: 't_gap', timelineCheckpoint: { generation: 'g1', revision: 1 } } }) };
+      }
+      if (path.includes('/timeline')) {
+        return { ok: true, status: 200, json: async () => ({ items: [], hasMore: false, timelineCheckpoint: { generation: 'g1', revision: 1 } }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+  });
+  context.window.setTimeout = (fn: () => void, delay: number) => {
+    scheduledDelays.push(delay);
+    return setTimeout(fn, delay);
+  };
+  context.window.clearTimeout = (id: ReturnType<typeof setTimeout>) => clearTimeout(id);
+  api.state.token = 'tok';
+  api.state.authSession = { id: 'a1', principal: { mode: 'single', isAdmin: true } };
+  api.state.sessionId = 's_gap';
+  api.state.currentSession = { id: 's_gap', activeTurnId: 't_gap', timelineCheckpoint: { generation: 'g1', revision: 1 } };
+  api.state.pendingTurn = true;
+  api.state.turnId = 't_gap';
+  api.state.timeline = [{
+    id: 'm1', kind: 'message', role: 'assistant', text: 'a', turnId: 't_gap',
+    timeline: { id: 'm1', generation: 'g1', position: 0, version: 1 },
+  }];
+  // Burst 20 gapped deltas in one snapshot/batch; must coalesce to 1 reconcile + 1 reconnect.
+  for (let version = 3; version < 23; version++) {
+    api.applyTurnEvent({
+      type: 'assistant.delta',
+      turnId: 't_gap',
+      delta: 'x',
+      timeline: { id: 'm1', generation: 'g1', position: 0, version },
+    }, null, { deferPresentation: true });
+  }
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(reconciles, 1, `expected 1 coalesced reconcile, got ${reconciles}`);
+  assert.equal(streamConnects, 1, `expected 1 reconnect after reconcile, got ${streamConnects}`);
+
+  // A repeated gap immediately after HTTP 200 reconcile must back off instead of looping at 0ms.
+  scheduledDelays.length = 0;
+  api.applyTurnEvent({
+    type: 'assistant.delta',
+    turnId: 't_gap',
+    delta: 'y',
+    timeline: { id: 'm1', generation: 'g1', position: 0, version: 30 },
+  }, null, { deferPresentation: true });
+  assert.equal(reconciles, 1, 'second immediate gap must wait for backoff timer');
+  assert.ok(scheduledDelays.some(delay => delay >= 500), `expected backoff delay, got ${JSON.stringify(scheduledDelays)}`);
+  vm.runInContext('stopStream()', context);
+});
+
+test('SSE keepalive, duplicate sequence, and malformed frames do not reset exponential reconnect backoff', async () => {
+  const reconnectDelays: number[] = [];
+  let attempt = 0;
+  const encoder = new TextEncoder();
+  const { api, context } = await loadAppHarness({
+    fetch: async (path: string) => {
+      if (!path.includes('/events')) return { ok: true, status: 200, json: async () => ({}) };
+      attempt++;
+      const payload = attempt === 1
+        ? ': keepalive\n\n'
+        : attempt === 2
+          ? 'event: message\ndata: {not-json}\n\n'
+          : 'id: 5\nevent: message\ndata: {"type":"assistant.delta","turnId":"t_backoff","delta":"old","sequence":5}\n\n';
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => '' },
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(payload));
+            controller.close();
+          },
+        }),
+      };
+    },
+  });
+  vm.runInContext('Math.random = () => 0.5;', context);
+  context.window.setTimeout = (_fn: () => void, delay: number) => {
+    if (delay > 0 && delay !== 12000) reconnectDelays.push(delay);
+    return 1;
+  };
+  context.window.clearTimeout = () => {};
+  api.state.token = 'tok';
+  api.state.authSession = { id: 'a1', principal: { mode: 'single', isAdmin: true } };
+  api.state.sessionId = 's_backoff';
+  api.state.currentSession = { id: 's_backoff', activeTurnId: 't_backoff' };
+  api.state.pendingTurn = true;
+  api.state.turnId = 't_backoff';
+  api.state.lastTurnEventSequence = 5;
+
+  await api.streamTurnEvents('t_backoff');
+  await api.streamTurnEvents('t_backoff');
+  await api.streamTurnEvents('t_backoff');
+  assert.deepEqual(reconnectDelays, [1000, 2000, 4000], `expected exponential backoff without reset, got ${JSON.stringify(reconnectDelays)}`);
+  vm.runInContext('stopStream()', context);
+});

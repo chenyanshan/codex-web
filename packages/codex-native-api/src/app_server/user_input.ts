@@ -26,7 +26,8 @@ export class UserInputRequests {
     const existing = this.entries.get(requestId);
     if (existing) return structuredClone(existing.request);
     while (this.entries.size >= 128) {
-      const old = [...this.entries].find(([, e]) => ['resolved', 'expired'].includes(e.request.status));
+      const old = [...this.entries].find(([, e]) => ['resolved', 'expired'].includes(e.request.status))
+        ?? [...this.entries].find(([, e]) => e.request.status === 'delivery_unknown' && e.epoch !== epoch);
       if (!old) throw new Error('User input capacity reached');
       this.entries.delete(old[0]);
     }

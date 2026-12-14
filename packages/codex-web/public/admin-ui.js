@@ -886,7 +886,7 @@
       const observer = new MutationObserver(() => { if (!valid()) finish(false); });
       actions.append(cancel, confirm); dialog.append(heading, copy, actions); document.body.append(dialog);
       observer.observe(document.body, { childList: true, subtree: true });
-      dialog.showModal(); cancel.focus();
+      try { dialog.showModal(); cancel.focus(); } catch { finish(false); }
     });
   }
 

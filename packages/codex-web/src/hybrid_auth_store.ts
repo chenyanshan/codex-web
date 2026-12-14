@@ -183,7 +183,10 @@ export class HybridAuthStore {
       if (!safeEqual(session.tokenHash, tokenHash)) {
         continue;
       }
-      if (Date.parse(session.createdAt) + 90 * 86400_000 <= Date.now()) return null;
+      if (Date.parse(session.createdAt) + 90 * 86400_000 <= Date.now()) {
+        if (!this.identityStore.addUserSession) this.sessions.delete(session.id);
+        return null;
+      }
       const user = state.users.find((item) => item.id === session.userId && item.enabled !== false);
       if (!user) {
         this.sessions.delete(session.id);

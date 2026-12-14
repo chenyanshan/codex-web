@@ -92,7 +92,6 @@ export class TurnActivityProjection {
       this.snapshots.set(key, s);
       while (this.snapshots.size > 128) { const oldest = this.snapshots.keys().next().value!; this.snapshots.delete(oldest); this.diffs.delete(oldest); }
     }
-    const before = JSON.stringify(s);
     const terminal = ['completed', 'failed', 'interrupted'].includes(s.health.status);
     if (terminal && method !== 'turn/diff/updated' && method !== 'thread/tokenUsage/updated') return null;
     const progressOnly = ['item/agentMessage/delta', 'item/reasoning/summaryTextDelta', 'item/commandExecution/outputDelta', 'item/mcpToolCall/progress'].includes(method ?? '');
@@ -102,6 +101,7 @@ export class TurnActivityProjection {
       s.lastProgressAt = now; s.revision++;
       return null;
     }
+    const before = JSON.stringify(s);
     s.observation = 'connected';
     if (method === 'error') {
       if (p.willRetry === true) { s.health.status = 'retrying'; s.health.observedRetryCount++; }

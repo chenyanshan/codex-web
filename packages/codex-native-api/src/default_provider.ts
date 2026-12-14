@@ -103,6 +103,8 @@ export class DefaultCodexNativeProviderPlugin implements ProviderPluginContract 
 
   private readonly clients = new Map<string, CodexAppClient>();
 
+  private readonly reconnects = new Map<string, Promise<Record<string, unknown>>>();
+
   constructor({
     clientFactory = (profile) => new CodexAppClient({
       codexCliBin: profile.config.cliBin,
@@ -227,18 +229,43 @@ export class DefaultCodexNativeProviderPlugin implements ProviderPluginContract 
   }: {
     providerProfile: ProviderProfile;
   }): Promise<Record<string, unknown>> {
-    const previousClient = this.clients.get(providerProfile.id) ?? null;
-    if (previousClient) {
-      this.clients.delete(providerProfile.id);
-      await previousClient.stop();
+    const existing = this.reconnects.get(providerProfile.id);
+    if (existing) {
+      return existing;
     }
-    const client = this.clientFactory(providerProfile as DefaultCodexProviderProfile);
-    this.clients.set(providerProfile.id, client);
-    await client.start();
-    return {
-      connected: client.isConnected(),
-      accountIdentity: readCodexAccountIdentity(),
-    };
+    const task = (async () => {
+      const previousClient = this.clients.get(providerProfile.id) ?? null;
+      if (previousClient) {
+        this.clients.delete(providerProfile.id);
+        await previousClient.stop();
+      }
+      const concurrentClient = this.clients.get(providerProfile.id) ?? null;
+      if (concurrentClient && concurrentClient !== previousClient) {
+        this.clients.delete(providerProfile.id);
+        await concurrentClient.stop();
+      }
+      const client = this.clientFactory(providerProfile as DefaultCodexProviderProfile);
+      this.clients.set(providerProfile.id, client);
+      try {
+        await client.start();
+      } catch (error) {
+        if (this.clients.get(providerProfile.id) === client) {
+          this.clients.delete(providerProfile.id);
+        }
+        await client.stop().catch(() => {});
+        throw error;
+      }
+      return {
+        connected: client.isConnected(),
+        accountIdentity: readCodexAccountIdentity(),
+      };
+    })().finally(() => {
+      if (this.reconnects.get(providerProfile.id) === task) {
+        this.reconnects.delete(providerProfile.id);
+      }
+    });
+    this.reconnects.set(providerProfile.id, task);
+    return task;
   }
 
   async listModels({

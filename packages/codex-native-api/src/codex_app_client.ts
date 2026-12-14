@@ -586,10 +586,70 @@ export class CodexAppClient extends EventEmitter {
   }
 
   logDebug(event: string, payload: unknown = null): void {
+    if (!this.logger.debug || this.logger.debug === NOOP_DEBUG) {
+      return;
+    }
     try {
-      this.logger.debug?.(`[codex-app] ${event} ${JSON.stringify(payload)}`);
+      const value = typeof payload === 'function' ? (payload as () => unknown)() : payload;
+      this.logger.debug(`[codex-app] ${event} ${JSON.stringify(value)}`);
     } catch {
-      this.logger.debug?.(`[codex-app] ${event}`);
+      this.logger.debug(`[codex-app] ${event}`);
+    }
+  }
+
+  private rememberThreadConfigDefaults(threadId: string, defaults: ProviderConfigDefaults): void {
+    this.threadConfigDefaults.delete(threadId);
+    this.threadConfigDefaults.set(threadId, defaults);
+    while (this.threadConfigDefaults.size > 512) {
+      const oldest = this.threadConfigDefaults.keys().next().value;
+      if (oldest === undefined) break;
+      this.threadConfigDefaults.delete(oldest);
+    }
+  }
+
+  private rememberApprovedExecution(entry: ApprovedExecution): void {
+    this.approvedExecutions.delete(entry.requestId);
+    this.approvedExecutions.set(entry.requestId, entry);
+    while (this.approvedExecutions.size > 512) {
+      let evictKey: string | undefined;
+      for (const [key, item] of this.approvedExecutions) {
+        if (item.completedAt !== null) { evictKey = key; break; }
+      }
+      evictKey ??= this.approvedExecutions.keys().next().value;
+      if (evictKey === undefined) break;
+      this.approvedExecutions.delete(evictKey);
+    }
+  }
+
+  private clearApprovalsForTurn(threadId: string | null | undefined, turnId: string | null | undefined): void {
+    const normalizedTurn = typeof turnId === 'string' ? turnId.trim() : '';
+    const normalizedThread = typeof threadId === 'string' ? threadId.trim() : '';
+    if (!normalizedTurn) return;
+    for (const [requestId, pending] of this.pendingApprovals) {
+      if (pending.request.turnId === normalizedTurn && (!normalizedThread || pending.request.threadId === normalizedThread)) {
+        this.pendingApprovals.delete(requestId);
+      }
+    }
+    if (normalizedThread) {
+      this.clearApprovedExecutionsForTurn({ threadId: normalizedThread, turnId: normalizedTurn });
+    } else {
+      for (const [requestId, entry] of this.approvedExecutions) {
+        if (entry.turnId === normalizedTurn) this.approvedExecutions.delete(requestId);
+      }
+    }
+  }
+
+  private resolvePendingApprovalFromServer(params: any): void {
+    const rawId = params?.requestId;
+    if (rawId === undefined || rawId === null) return;
+    const rawKey = String(rawId);
+    const epochKey = this.connectionEpoch > 0 ? `${this.connectionIdentity}:${this.connectionEpoch}:${rawKey}` : rawKey;
+    if (this.pendingApprovals.delete(epochKey)) return;
+    for (const [key, pending] of this.pendingApprovals) {
+      if (pending.rpcResponseId === rawId || String(pending.rpcResponseId) === rawKey) {
+        this.pendingApprovals.delete(key);
+        break;
+      }
     }
   }
 
@@ -677,6 +737,7 @@ export class CodexAppClient extends EventEmitter {
 
   async archiveThread(threadId: string): Promise<void> {
     await this.request('thread/archive', { threadId }, { timeoutMs: 30_000 });
+    this.threadConfigDefaults.delete(threadId);
   }
 
   async unarchiveThread(threadId: string): Promise<void> {
@@ -724,7 +785,7 @@ export class CodexAppClient extends EventEmitter {
       result.thread.name = title.trim();
     }
     const effectiveSettings = normalizeConfigDefaults(result);
-    this.threadConfigDefaults.set(threadId, effectiveSettings);
+    this.rememberThreadConfigDefaults(threadId, effectiveSettings);
     return {
       threadId,
       cwd: result.cwd ? String(result.cwd) : null,
@@ -763,7 +824,7 @@ export class CodexAppClient extends EventEmitter {
       persistExtendedHistory: false,
     }, { timeoutMs: 30_000 });
     const effectiveSettings = normalizeConfigDefaults(result);
-    this.threadConfigDefaults.set(threadId, effectiveSettings);
+    this.rememberThreadConfigDefaults(threadId, effectiveSettings);
     return effectiveSettings;
   }
 
@@ -773,6 +834,7 @@ export class CodexAppClient extends EventEmitter {
     }, { timeoutMs: 10_000 });
     const status = String(result?.status ?? '');
     if (status === 'notLoaded' || status === 'notSubscribed' || status === 'unsubscribed') {
+      this.threadConfigDefaults.delete(threadId);
       return status;
     }
     throw new Error(`Codex thread/unsubscribe returned an unknown status: ${status || 'missing'}`);
@@ -922,7 +984,7 @@ export class CodexAppClient extends EventEmitter {
         developerInstructions: settings.developerInstructions ?? '',
       }),
     }, { timeoutMs: 15_000 });
-    this.threadConfigDefaults.set(threadId, { model, reasoningEffort: effort });
+    this.rememberThreadConfigDefaults(threadId, { model, reasoningEffort: effort });
   }
 
   async clearThreadGoal(threadId: string, origin?: 'user' | 'automatic'): Promise<boolean> {
@@ -975,7 +1037,7 @@ export class CodexAppClient extends EventEmitter {
     let rememberedSettings = this.threadConfigDefaults.get(threadId) ?? null;
     if (!requestedModel && !rememberedSettings?.model) {
       rememberedSettings = await this.readConfigDefaults({ cwd });
-      this.threadConfigDefaults.set(threadId, rememberedSettings);
+      this.rememberThreadConfigDefaults(threadId, rememberedSettings);
     }
     const effectiveModel = requestedModel ?? rememberedSettings?.model ?? null;
     const effectiveEffort = requestedEffort
@@ -1147,7 +1209,7 @@ export class CodexAppClient extends EventEmitter {
     const result = buildApprovalResponseResult(pending, option);
     const approvedExecution = createApprovedExecution(pending, option, this.turnPollNow());
     if (approvedExecution) {
-      this.approvedExecutions.set(approvedExecution.requestId, approvedExecution);
+      this.rememberApprovedExecution(approvedExecution);
     }
     this.pendingApprovals.delete(String(requestId));
     try {
@@ -1465,11 +1527,16 @@ export class CodexAppClient extends EventEmitter {
 
     if ('method' in message) {
       this.noteApprovedExecutionSignalFromNotification(message);
-      this.logDebug('rpc_notification', summarizeNotificationMessage(message));
+      this.logDebug('rpc_notification', () => summarizeNotificationMessage(message));
       if ('id' in message && this.handleServerRequest(message)) {
         return;
       }
-      if (message.method === 'serverRequest/resolved') this.userInputs.resolve(message.params, this.connectionEpoch);
+      if (message.method === 'serverRequest/resolved') {
+        this.userInputs.resolve(message.params, this.connectionEpoch);
+        this.resolvePendingApprovalFromServer(message.params);
+      } else if (message.method === 'turn/completed') {
+        this.clearApprovalsForTurn(message.params?.threadId, message.params?.turn?.id ?? message.params?.turnId);
+      }
       const activity = this.activityProjection.observe(message);
       if (activity) this.emit('turn_activity', activity);
       this.emit('notification', message);
@@ -1964,7 +2031,7 @@ export class CodexAppClient extends EventEmitter {
         const turn = includeTurnsUnsupported
           ? null
           : thread?.turns?.find((entry) => entry.id === turnId) ?? null;
-        this.logDebug('turn_poll_snapshot', {
+        this.logDebug('turn_poll_snapshot', () => ({
           threadId,
           turnId,
           pollCount,
@@ -1973,7 +2040,7 @@ export class CodexAppClient extends EventEmitter {
           threadPath: thread?.path ?? null,
           turn: summarizeTurnSnapshot(turn),
           progress: summarizeProgressState(progressState),
-        });
+        }));
         if (!turnHasNativeWorkItems(turn)) {
           emitWorkEventsFromSessionPath({
             sessionPath: legacyRolloutRecovery ? thread?.path ?? null : null,
@@ -3011,9 +3078,11 @@ function serializeCollaborationMode({ collaborationMode, model, effort, develope
   };
 }
 
+const NOOP_DEBUG = () => {};
+
 export function createNoopLogger() {
   return {
-    debug() {},
+    debug: NOOP_DEBUG,
     info() {},
     warn() {},
     error() {},
@@ -4545,6 +4614,10 @@ function emitWorkEventsFromTurnSnapshot({
       continue;
     }
     emittedKeys.add(key);
+    if (emittedKeys.size > 4096) {
+      const oldest = emittedKeys.keys().next().value;
+      if (oldest !== undefined) emittedKeys.delete(oldest);
+    }
     void onWorkEvent(event);
   }
 }

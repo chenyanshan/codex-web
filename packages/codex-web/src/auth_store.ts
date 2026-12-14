@@ -117,7 +117,11 @@ export class AuthStore {
         lastSeenAt: now,
         expiresAt: new Date(Date.now() + this.sessionTtlMs).toISOString(),
       };
-      state.sessions = [...state.sessions, session];
+      const cutoff = Date.now();
+      state.sessions = [
+        ...state.sessions.filter((entry) => Date.parse(entry.expiresAt ?? entry.createdAt) + (entry.expiresAt ? 0 : this.sessionTtlMs) > cutoff),
+        session,
+      ];
       await this.writeState(state);
       return {
         token,

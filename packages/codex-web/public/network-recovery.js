@@ -93,29 +93,48 @@
     const checkpoint = createTaskBudget(signal);
     const reader = body.getReader();
     const decoder = new TextDecoder();
-    let buffer = '', searchFrom = 0;
+    let parts = [], partsChars = 0, tail = '';
     const current = () => !signal?.aborted && isCurrent();
     const cancel = () => { void reader.cancel().catch(() => {}); };
     signal?.addEventListener('abort', cancel, { once: true });
     async function append(text) {
-      buffer += text;
+      if (!text) return;
+      const chunk = tail + text;
+      tail = '';
+      let pos = 0;
+      const boundary = /\r?\n\r?\n/gu;
       while (current()) {
-        const boundary = /\r?\n\r?\n/gu;
-        boundary.lastIndex = searchFrom;
-        const match = boundary.exec(buffer);
-        const suffix = match ? 0 : (buffer.slice(-3).match(/(?:\r?\n\r?|\r)$/u)?.[0].length || 0);
-        const length = match ? match.index : buffer.length - suffix;
-        if (length > maxFrameChars) {
+        boundary.lastIndex = pos;
+        const match = boundary.exec(chunk);
+        if (match) {
+          if (partsChars + match.index - pos > maxFrameChars) {
+            throw Object.assign(new Error('Stream connection frame exceeds the safety limit'), { name: 'SseFrameLimitError' });
+          }
+          const head = chunk.slice(pos, match.index);
+          const frame = parts.length ? (parts.push(head), parts.join('')) : head;
+          parts = []; partsChars = 0;
+          pos = match.index + match[0].length;
+          await onFrame(frame);
+          if (!current()) return;
+          const pause = checkpoint();
+          if (pause) await pause;
+          continue;
+        }
+        const rest = pos ? chunk.slice(pos) : chunk;
+        const suffix = rest.slice(-3).match(/(?:\r?\n\r?|\r)$/u)?.[0].length || 0;
+        if (partsChars + rest.length - suffix > maxFrameChars) {
           throw Object.assign(new Error('Stream connection frame exceeds the safety limit'), { name: 'SseFrameLimitError' });
         }
-        if (!match) { searchFrom = Math.max(0, buffer.length - 3); return; }
-        const frame = buffer.slice(0, match.index);
-        buffer = buffer.slice(match.index + match[0].length);
-        searchFrom = 0;
-        await onFrame(frame);
-        if (!current()) return;
-        const pause = checkpoint();
-        if (pause) await pause;
+        if (rest.length > 3) {
+          const keep = rest.slice(0, -3);
+          if (parts.length && parts[parts.length - 1].length + keep.length <= 4096) parts[parts.length - 1] += keep;
+          else parts.push(keep);
+          partsChars += keep.length;
+          tail = rest.slice(-3);
+        } else {
+          tail = rest;
+        }
+        return;
       }
     }
     try {
@@ -127,8 +146,13 @@
         if (!current()) return;
         if (done) {
           await append(decoder.decode());
-          if (buffer.length > maxFrameChars) throw Object.assign(new Error('Stream connection frame exceeds the safety limit'), { name: 'SseFrameLimitError' });
-          if (current() && buffer.trim()) await onFrame(buffer);
+          const total = partsChars + tail.length;
+          if (total > maxFrameChars) throw Object.assign(new Error('Stream connection frame exceeds the safety limit'), { name: 'SseFrameLimitError' });
+          if (current() && total) {
+            const frame = parts.length ? (parts.push(tail), parts.join('')) : tail;
+            parts = []; partsChars = 0; tail = '';
+            if (frame.trim()) await onFrame(frame);
+          }
           return;
         }
         // Decode bounded slices even when a proxy/browser delivers one huge chunk.
@@ -140,7 +164,7 @@
         }
       }
     } finally {
-      buffer = '';
+      parts = []; partsChars = 0; tail = '';
       signal?.removeEventListener('abort', cancel);
       // Cancellation closes pending reads synchronously; underlying source cleanup
       // may never settle, so it must not retain this reader/connection's finally.

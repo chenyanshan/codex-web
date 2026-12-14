@@ -598,6 +598,14 @@ export class CodexWebRuntime {
       this.approvalDecisions.clear();
       this.approvalToTurn.clear();
       this.approvalToBatch.clear();
+      this.workSummaries.clear();
+      this.finalAnswerItemIds.clear();
+      this.activeGoalThreads.clear();
+      this.businessActivity.clear();
+      this.historyRevisions.clear();
+      this.nameChanges.clear();
+      for (const emission of this.activityEmissions.values()) if (emission.timer) clearTimeout(emission.timer);
+      this.activityEmissions.clear();
       this.directory.invalidate();
       // Even failed initialization invalidates prior RPC identities and stream subscriptions.
       this.eventBus.resetEpoch();
@@ -618,8 +626,8 @@ export class CodexWebRuntime {
   private readonly onTurnActivity = (activity: TurnActivitySnapshot): void => {
     if (this.stopping || this.terminalTurns.has(activity.turnId)) return;
     const key = JSON.stringify([activity.health, activity.observation, activity.compaction, activity.plan,
-      activity.tools.map(({ itemId, kind, status }) => [itemId, kind, status]),
-      activity.agents.map(({ threadId, status }) => [threadId, status])]);
+      (activity.tools ?? []).map(({ itemId, kind, status }) => [itemId, kind, status]),
+      (activity.agents ?? []).map(({ threadId, status }) => [threadId, status])]);
     const prior = this.activityEmissions.get(activity.turnId);
     if (prior && activity.revision <= Math.max(prior.revision, prior.pending?.revision ?? 0)) return;
     if (prior?.key === key && Date.now() - prior.at < 250) {
@@ -1923,7 +1931,17 @@ export class CodexWebRuntime {
       throw Object.assign(new Error(`Unknown approval: ${approvalId}`), { code: 'approval_not_found' });
     }
     const option = mapApprovalDecision(decision);
-    await this.client.respondToApproval({ requestId: approvalId, option });
+    try {
+      await this.client.respondToApproval({ requestId: approvalId, option });
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === 'approval_not_found') {
+        this.approvalToTurn.delete(approvalId);
+        this.approvalToBatch.delete(approvalId);
+        const threadId = this.turnToThread.get(turnId);
+        if (threadId) this.scheduleThreadSubscriptionRelease(threadId);
+      }
+      throw error;
+    }
     this.append(turnId, normalizeApprovalResolvedEvent({
       turnId,
       approvalId,
@@ -2014,8 +2032,16 @@ export class CodexWebRuntime {
     }
     this.rememberTurnThread(turnId, threadId);
     this.rememberActiveTurn(threadId, turnId);
+    this.approvalToTurn.delete(requestId);
     this.approvalToTurn.set(requestId, turnId);
+    this.approvalToBatch.delete(requestId);
     this.approvalToBatch.set(requestId, request.itemId || requestId);
+    while (this.approvalToTurn.size > 1024) {
+      const oldest = this.approvalToTurn.keys().next().value;
+      if (oldest === undefined) break;
+      this.approvalToTurn.delete(oldest);
+      this.approvalToBatch.delete(oldest);
+    }
     this.append(turnId, normalizeApprovalBatchEvent({ turnId, request }));
     this.append(turnId, normalizeApprovalBatchUpdatedEvent({ turnId, request }));
     this.append(turnId, normalizeApprovalEvent({ turnId, request }));
@@ -2037,12 +2063,27 @@ export class CodexWebRuntime {
   }
 
   private captureTurnWorkEvent(turnId: string, event: ProviderTurnWorkEvent): void {
+    if (this.stopping || this.terminalTurns.has(turnId)) {
+      return;
+    }
     const turnWorkSummaries = this.workSummaries.get(turnId) ?? new Map<string, Record<string, unknown>>();
+    this.workSummaries.delete(turnId);
     this.workSummaries.set(turnId, turnWorkSummaries);
+    while (this.workSummaries.size > 64) {
+      const oldestTurn = this.workSummaries.keys().next().value;
+      if (oldestTurn === undefined) break;
+      this.workSummaries.delete(oldestTurn);
+    }
     const existing = turnWorkSummaries.get(event.itemId) ?? {};
     const update = event.summary ?? {};
     mergeBoundedWorkSummary(existing, update);
+    turnWorkSummaries.delete(event.itemId);
     turnWorkSummaries.set(event.itemId, existing);
+    while (turnWorkSummaries.size > 200) {
+      const oldestItem = turnWorkSummaries.keys().next().value;
+      if (oldestItem === undefined) break;
+      turnWorkSummaries.delete(oldestItem);
+    }
     for (const normalized of normalizeWorkBatchEvents({
       turnId,
       event: {
@@ -2059,9 +2100,18 @@ export class CodexWebRuntime {
     threadId: string,
     progress: ProviderTurnProgress,
   ): void {
+    if (this.stopping || this.terminalTurns.has(turnId)) {
+      return;
+    }
     const event = normalizeProgressEvent({ turnId, threadId, progress });
     if (event.type === 'assistant.delta' && event.phase === 'final_answer' && event.itemId) {
+      this.finalAnswerItemIds.delete(turnId);
       this.finalAnswerItemIds.set(turnId, event.itemId);
+      while (this.finalAnswerItemIds.size > 256) {
+        const oldestTurn = this.finalAnswerItemIds.keys().next().value;
+        if (oldestTurn === undefined) break;
+        this.finalAnswerItemIds.delete(oldestTurn);
+      }
     }
     this.append(turnId, event);
   }
@@ -2684,6 +2734,15 @@ export class CodexWebRuntime {
   private cleanupFinishedTurn(turnId: string): void {
     this.workSummaries.delete(turnId);
     this.finalAnswerItemIds.delete(turnId);
+    if (typeof this.client.getPendingApprovals === 'function') {
+      const liveIds = new Set(this.client.getPendingApprovals().map((item) => item.requestId));
+      for (const [approvalId, mappedTurnId] of this.approvalToTurn) {
+        if (mappedTurnId === turnId && !liveIds.has(approvalId)) {
+          this.approvalToTurn.delete(approvalId);
+          this.approvalToBatch.delete(approvalId);
+        }
+      }
+    }
   }
 
   private retainThreadSubscription(threadId: string): void {
@@ -2762,6 +2821,7 @@ export class CodexWebRuntime {
         error: error instanceof Error ? error.message : String(error),
       })}`);
       if (retryDelay === undefined) {
+        this.threadSubscriptionLeases.delete(threadId);
         return;
       }
       current.timer = setTimeout(() => {
@@ -2805,7 +2865,10 @@ export class CodexWebRuntime {
     void this.client.getThreadGoal(threadId).then((goal) => {
       this.rememberThreadGoal(threadId, goal);
     }).catch((error) => {
-      if (!isUnavailableThreadError(error)) {
+      if (isUnavailableThreadError(error)) {
+        this.activeGoalThreads.delete(threadId);
+        this.scheduleThreadSubscriptionRelease(threadId);
+      } else {
         this.logger.warn?.(`[codex-web-runtime] thread_goal_refresh_failed ${JSON.stringify({
           threadId,
           error: error instanceof Error ? error.message : String(error),
@@ -2969,17 +3032,18 @@ export class CodexWebRuntime {
     }
     const stored = await this.settingsStore?.get(sessionId);
     const migratedStored = migrateLegacyModelDefaults(stored);
-    const settings = migratedStored
-      ? {
-        ...createDefaultSettings(sessionId),
-        ...migratedStored,
-        bridgeSessionId: sessionId,
-        metadata: migratedStored.metadata ?? {},
-      }
-      : {
+    if (!migratedStored) {
+      return {
         ...createDefaultSettings(sessionId),
         metadata: { codexWebDefaultsOnly: true },
       };
+    }
+    const settings: CodexWebStoredSessionSettings = {
+      ...createDefaultSettings(sessionId),
+      ...migratedStored,
+      bridgeSessionId: sessionId,
+      metadata: migratedStored.metadata ?? {},
+    };
     this.sessionSettings.set(sessionId, settings);
     return settings;
   }
@@ -4243,6 +4307,28 @@ function normalizeTurnSnapshotItem(item: ProviderThreadTurnItem): CodexWebTurnSn
 }
 
 async function readArchivedThreadFromFile(filePath: string, threadId: string): Promise<ProviderThreadSummary | null> {
+  // Check the first line's session_meta before reading the entire JSONL into memory.
+  let handle: fs.FileHandle | null = null;
+  try {
+    handle = await fs.open(filePath, 'r');
+    const headBuffer = Buffer.allocUnsafe(16_384);
+    const { bytesRead } = await handle.read(headBuffer, 0, headBuffer.length, 0);
+    const headText = headBuffer.subarray(0, bytesRead).toString('utf8');
+    const firstNewline = headText.indexOf('\n');
+    const firstLine = firstNewline >= 0 ? headText.slice(0, firstNewline) : headText;
+    const firstEntry = parseArchivedSessionLine(firstLine);
+    const firstPayload = firstEntry?.type === 'session_meta' && isArchivedRecord(firstEntry.payload)
+      ? firstEntry.payload
+      : null;
+    const firstId = normalizeString(firstPayload?.id);
+    if (firstId && firstId !== threadId) {
+      return null;
+    }
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
   let lines: string[] = [];
   try {
     lines = (await fs.readFile(filePath, 'utf8')).split('\n');

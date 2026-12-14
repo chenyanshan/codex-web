@@ -348,3 +348,60 @@ test('runtime stop cancels subscription timers before stopping its own client', 
   assert.equal(stopped, true);
   assert.deepEqual(unsubscribed, []);
 });
+
+test('runtime does not cache synthetic default settings on missing session status reads and releases exhausted leases', async () => {
+  const client = createClient({
+    readThread: async (threadId) => threadId === 'thread_new' ? createThread(threadId) : null,
+    resumeThread: async () => { throw new Error('thread not found'); },
+    unsubscribeThread: async () => { throw new Error('unsubscribe failed'); },
+  });
+  const runtime = createRuntime(client, { graceMs: 0, unsubscribeRetryDelaysMs: [] });
+  for (let index = 0; index < 20; index++) {
+    const status = await runtime.readSessionStatus(`missing_${index}`);
+    assert.equal(status, null);
+  }
+  assert.equal((runtime as any).sessionSettings.size, 0, '404 status lookups must not accumulate default settings');
+
+  await runtime.createSession();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal((runtime as any).threadSubscriptionLeases.size, 0, 'exhausted unsubscribe retries must drop the lease');
+  await runtime.stop();
+});
+
+test('runtime drops finished-turn approvals absent from client and bounds workSummaries', async () => {
+  const approval: ProviderApprovalRequest = {
+    requestId: 'approval_gone',
+    kind: 'command',
+    threadId: 'thread_cleanup',
+    turnId: 'turn_cleanup',
+    itemId: 'item_cleanup',
+    availableDecisionKeys: ['accept', 'decline'],
+  };
+  let liveApprovals: ProviderApprovalRequest[] = [];
+  const unsubscribed: string[] = [];
+  const client = createClient({
+    resumeThread: async () => ({}),
+    getPendingApprovals: () => liveApprovals,
+    startTurn: async ({ threadId, onTurnStarted, onApprovalRequest, onWorkEvent }) => {
+      await onTurnStarted?.({ threadId, turnId: 'turn_cleanup' });
+      liveApprovals = [approval];
+      await onApprovalRequest?.(approval);
+      for (let i = 0; i < 230; i++) {
+        onWorkEvent?.({ itemId: `item_${i}`, kind: 'command', type: 'updated', title: 'cmd', summary: { outputDelta: 'ok' } });
+      }
+      assert.ok(((runtime as any).workSummaries.get('turn_cleanup')?.size ?? 0) <= 200);
+      liveApprovals = [];
+      return { threadId, turnId: 'turn_cleanup', status: 'interrupted', outputText: '' };
+    },
+    unsubscribeThread: async (threadId) => {
+      unsubscribed.push(threadId);
+      return 'unsubscribed';
+    },
+  });
+  const runtime = createRuntime(client);
+  await runtime.startTurn('thread_cleanup', { text: 'run' });
+  await waitUntil(() => unsubscribed.includes('thread_cleanup'));
+  assert.equal((runtime as any).approvalToTurn.size, 0);
+  assert.equal((runtime as any).workSummaries.size, 0);
+  await runtime.stop();
+});

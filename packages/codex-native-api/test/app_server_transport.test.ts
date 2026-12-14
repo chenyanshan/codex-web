@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CodexAppClient } from '../src/codex_app_client.js';
 import { AppServerObservationInterruptedError } from '../src/app_server/transport.js';
+import { buildWorkEventEmissionKey } from '../src/app_server/projection.js';
+import { UserInputRequests } from '../src/app_server/user_input.js';
+import { InMemoryCodexNativeApiContinuationRegistry } from '../src/native_api_continuation_registry.js';
+import { DefaultCodexNativeProviderPlugin } from '../src/default_provider.js';
 
 function connectedClient() {
   const client = new CodexAppClient({ codexCliBin: '/fixture/codex' });
@@ -224,4 +228,102 @@ test('stop during startup cannot leave a late owned app-server process', async (
   await assert.rejects(starting, { code: 'app_server_observation_interrupted' });
   assert.equal(spawned, false);
   assert.equal(client.child, null);
+});
+
+test('serverRequest/resolved and turn/completed release pending approvals and approved executions', () => {
+  const { client } = connectedClient();
+  client.connectionEpoch = 2;
+  const req1 = { id: 71, method: 'item/commandExecution/requestApproval', params: { threadId: 't1', turnId: 'turn1', itemId: 'i1', command: 'echo 1' } };
+  const req2 = { id: 72, method: 'item/commandExecution/requestApproval', params: { threadId: 't1', turnId: 'turn2', itemId: 'i2', command: 'echo 2' } };
+  client.handleMessage(JSON.stringify(req1));
+  client.handleMessage(JSON.stringify(req2));
+  assert.equal(client.pendingApprovals.size, 2);
+
+  client.handleMessage(JSON.stringify({ method: 'serverRequest/resolved', params: { requestId: 71, threadId: 't1' } }));
+  assert.equal(client.pendingApprovals.size, 1);
+
+  client.handleMessage(JSON.stringify({ method: 'turn/completed', params: { threadId: 't1', turn: { id: 'turn2', status: 'interrupted' } } }));
+  assert.equal(client.pendingApprovals.size, 0);
+});
+
+test('buildWorkEventEmissionKey produces bounded digest keys regardless of summary payload size', () => {
+  const hugeA = buildWorkEventEmissionKey({
+    itemId: 'cmd_1',
+    kind: 'command',
+    type: 'updated',
+    title: 'cmd',
+    summary: { output: 'a'.repeat(500_000) },
+  });
+  const hugeB = buildWorkEventEmissionKey({
+    itemId: 'cmd_1',
+    kind: 'command',
+    type: 'updated',
+    title: 'cmd',
+    summary: { output: `${'a'.repeat(500_000)}b` },
+  });
+  assert.notEqual(hugeA, hugeB);
+  assert.ok(hugeA.length < 128, `expected bounded digest key, got length ${hugeA.length}`);
+});
+
+test('UserInputRequests evicts stale delivery_unknown entries from earlier epochs at capacity', async () => {
+  const requests = new UserInputRequests('conn', () => {});
+  const question = { id: 'q1', header: 'H', question: 'Q', isOther: false, isSecret: false, options: null };
+  for (let index = 0; index < 128; index++) {
+    const req = requests.receive({
+      id: index + 1,
+      params: { threadId: 't', turnId: `u_${index}`, itemId: `i_${index}`, isBlocking: true, questions: [question] },
+    }, 1);
+    await requests.answer(req.requestId, { answers: { q1: { answers: ['yes'] } } }, () => 1, () => true, () => {}, async () => {});
+  }
+  // On a new connection epoch, old delivery_unknown entries can never resolve and must be evicted cleanly.
+  const fresh = requests.receive({
+    id: 999,
+    params: { threadId: 't', turnId: 'u_new', itemId: 'i_new', isBlocking: true, questions: [question] },
+  }, 2);
+  assert.equal(fresh.status, 'pending');
+  assert.equal(requests.list().length, 128);
+});
+
+test('continuation registry enforces maxEntries LRU bound and threadConfigDefaults stays bounded', async () => {
+  const registry = new InMemoryCodexNativeApiContinuationRegistry({ maxEntries: 3 });
+  const session = { id: 's', providerProfileId: 'p', cwd: '/tmp', title: 't', nativeThreadId: 'nt', createdAt: 1, updatedAt: 1 } as any;
+  for (let i = 0; i < 5; i++) {
+    registry.store({ responseId: `resp_${i}`, previousResponseId: null, providerProfileId: 'p', bridgeSession: session, nativeThreadId: `nt_${i}`, nativeTurnId: null, activeAccountId: null, model: null, routeKind: 'responses' });
+  }
+  assert.equal(registry.lookup('resp_0').status, 'missing');
+  assert.equal(registry.lookup('resp_1').status, 'missing');
+  assert.equal(registry.lookup('resp_4').status, 'found');
+
+  const { client } = connectedClient();
+  client.request = async (method: string, params: any) => {
+    if (method === 'thread/start') return { thread: { id: params.cwd }, cwd: params.cwd, model: 'm', reasoningEffort: 'high' };
+    if (method === 'thread/archive') return {};
+    return { status: 'unsubscribed' };
+  };
+  for (let i = 0; i < 600; i++) {
+    await client.startThread({ cwd: `thread_${i}` });
+  }
+  assert.equal(client.threadConfigDefaults.size, 512);
+  assert.equal(client.threadConfigDefaults.has('thread_0'), false);
+  await client.archiveThread('thread_599');
+  assert.equal(client.threadConfigDefaults.has('thread_599'), false);
+});
+
+test('DefaultCodexNativeProviderPlugin.reconnectProfile coalesces concurrent reconnects without leaking clients', async () => {
+  let created = 0;
+  let stopped = 0;
+  const plugin = new DefaultCodexNativeProviderPlugin({
+    clientFactory: () => ({
+      start: async () => {},
+      stop: async () => { stopped++; await new Promise(resolve => setTimeout(resolve, 10)); },
+      isConnected: () => true,
+    } as any),
+  });
+  const profile = { id: 'p1', providerKind: 'openai-native', displayName: 'Test', config: { cliBin: 'codex' } } as any;
+  const factory = (plugin as any).clientFactory;
+  (plugin as any).clientFactory = (p: any) => { created++; return factory(p); };
+  await Promise.all([plugin.reconnectProfile({ providerProfile: profile }), plugin.reconnectProfile({ providerProfile: profile })]);
+  assert.equal(created, 1);
+  await plugin.stop();
+  assert.equal(stopped, 1);
 });
