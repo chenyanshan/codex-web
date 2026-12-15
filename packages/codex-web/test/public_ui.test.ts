@@ -3736,6 +3736,8 @@ test('Chinese session settings localize the running-state card and keep the clos
 
   assert.match(html, /data-session-state="running"[\s\S]*当前会话正在运行/u);
   assert.match(html, /id="stop-button"[^>]*>停止<\/button>/u);
+  assert.match(html, /id="stop-button"[^>]*aria-label="停止当前任务"/u);
+  assert.doesNotMatch(html, /id="visible-stop-button"/u);
   assert.match(html, /id="settings-drawer-close"[\s\S]*?<svg class="button-icon"/u);
   assert.doesNotMatch(html, /&amp;times;|&times;/u);
 });
@@ -4788,7 +4790,22 @@ test('expanded composer positions collapse and Send inside a single editor surfa
   assert.doesNotMatch(styles, /\.composer\.is-expanded \.compact-composer-row textarea\s*\{[^}]*max-height:\s*min\(72dvh,\s*560px\);/su);
 });
 
-test('running turns keep message sending available with primary and contextual Stop controls', async () => {
+test('desktop places the localized Stop immediately before More and omits it in read-only sessions', async () => {
+  const { api } = await loadAppHarness({ desktopPointer: true });
+  api.applyLanguage('zh-CN');
+  Object.assign(api.state, {
+    authSession: { id: 'auth_1' }, view: 'chat', sessionId: 'session_1',
+    currentSession: { id: 'session_1', cwd: '/repo' }, pendingTurn: true, turnId: 'turn_1',
+  });
+  const html = api.renderChat().innerHTML;
+  assert.match(html, /class="chat-header-actions">\s*<button[^>]*id="visible-stop-button"[^>]*aria-label="停止"[^>]*>.*<span>停止<\/span><\/button>\s*<button[^>]*id="settings-toggle"/u);
+  assert.equal((html.match(/id="visible-stop-button"/gu) || []).length, 1);
+  assert.match(html, /id="composer-form"[\s\S]*id="send-button"/u);
+  api.state.currentSession.readOnly = true;
+  assert.doesNotMatch(api.renderChat().innerHTML, /id="(?:visible-stop-button|stop-button|settings-toggle)"/u);
+});
+
+test('mobile running turns keep Send available and put Stop only inside the session menu', async () => {
   const [app, uiKit] = await Promise.all([
     readFile(appUrl, 'utf8'),
     readFile(uiKitUrl, 'utf8'),
@@ -4810,12 +4827,16 @@ test('running turns keep message sending available with primary and contextual S
   assert.match(uiKit, /id="send-button"/u);
   assert.doesNotMatch(uiKit, /id="\$\{[^}]*pendingTurn[^}]*\? 'stop-button' : 'send-button'\}"/u);
   assert.doesNotMatch(closedHtml, /id="stop-button"/u);
+  assert.doesNotMatch(closedHtml, /id="visible-stop-button"/u);
+  assert.match(closedHtml, /id="send-button"[^>]*aria-label="Send"/u);
   assert.doesNotMatch(closedHtml, /settings-stop-row/u);
 
   api.state.settingsOpen = true;
   const openHtml = api.renderChat().innerHTML;
   assert.match(openHtml, /class="settings-card settings-stop-row"[\s\S]*class="danger compact-button"[^>]*id="stop-button"[^>]*aria-label="Stop current turn"[^>]*>Stop<\/button>/u);
   assert.equal((openHtml.match(/id="stop-button"/gu) || []).length, 1);
+  assert.doesNotMatch(openHtml, /id="visible-stop-button"/u);
+  assert.ok(openHtml.indexOf('id="stop-button"') < openHtml.indexOf('class="session-context"'));
   assert.doesNotMatch(openHtml, /turn-stop-button/u);
   assert.match(app, /function onComposerSubmit\(event\)[\s\S]*const text = state\.prompt\.trim\(\);/u);
   assert.doesNotMatch(app, /function onComposerSubmit\(event\)\s*\{[\s\S]{0,180}if \(state\.pendingTurn\)/u);
@@ -5285,6 +5306,7 @@ test('turn interrupt timeout failures are removed from events and hydrated histo
 test('stop requests are single-flight through navigation and obsolete success leaves the reopened turn alone', async () => {
   const requests = [];
   const { api } = await loadAppHarness({
+    desktopPointer: true,
     fetch: (path, options) => new Promise(resolve => requests.push({ path, options, resolve })),
   });
   api.state.authSession = { id: 'stop-auth', principal: { mode: 'single', isAdmin: true } };
@@ -7246,9 +7268,12 @@ test('fresh inactive session detail cache opens without another network request'
     approvals: new Map(),
   });
 
+  const before = api.context.__appRenderCount;
   await api.selectSession('session_fresh');
 
   assert.equal(detailFetches, 0);
+  assert.equal(api.context.__appRenderCount - before, 1);
+  assert.equal(api.state.sessionStatusPending || api.state.sessionHistoryPending, false);
   assert.equal(api.state.status, 'Ready');
   assert.equal(api.state.timeline.at(-1)?.text, 'Cached answer');
   assert.equal(api.showMoreSessionHistory(), true);
@@ -20758,4 +20783,76 @@ test('SSE keepalive, duplicate sequence, and malformed frames do not reset expon
   await api.streamTurnEvents('t_backoff');
   assert.deepEqual(reconnectDelays, [1000, 2000, 4000], `expected exponential backoff without reset, got ${JSON.stringify(reconnectDelays)}`);
   vm.runInContext('stopStream()', context);
+});
+
+test('a coalesced canonical delta must start at the exact visible version', async () => {
+  const { api } = await loadAppHarness();
+  const timeline = { id: 'entry', generation: 'g', position: 1, version: 13, aliases: [] };
+  api.state.currentSession = { id: 's', activeTurnId: 't', timelineCheckpoint: { generation: 'g', revision: 13 } };
+  api.state.timeline = [{ id: 'entry', kind: 'message', role: 'assistant', text: 'prefix', turnId: 't', timeline }];
+  const event = { type: 'assistant.delta', turnId: 't', delta: 'xy', deltaBaseVersion: 13, timeline: { ...timeline, version: 15 } };
+  api.applyTurnEvent(event, null, { deferPresentation: true });
+  assert.equal(api.state.timeline[0].text, 'prefixxy');
+  assert.equal(api.state.timeline[0].timeline.version, 15);
+  api.applyTurnEvent(event, null, { deferPresentation: true });
+  assert.equal(api.state.timeline[0].text, 'prefixxy');
+  const bad = { ...event, deltaBaseVersion: 16, timeline: { ...timeline, version: 18 } };
+  api.applyTurnEvent(bad, null, { deferPresentation: true });
+  assert.equal(bad.timelineRecoveryRequired, true);
+  assert.equal(api.state.timeline[0].text, 'prefixxy');
+});
+
+test('bootstrap builds one workspace while identity and list requests are pending', async () => {
+  const requests: string[] = [];
+  const { context } = await loadAppHarness({
+    storage: { codexWebToken: 'token' },
+    setTimeout: () => 1,
+    fetch: async (path: string) => { requests.push(path); return new Promise(() => {}); },
+  });
+  assert.ok(requests.includes('/api/auth/me'));
+  assert.ok(requests.includes('/api/sessions'));
+  assert.ok(context.document.querySelector('#app').innerHTML.length > 0);
+  assert.equal(context.__appRenderCount, 1);
+});
+
+test('session opening overlaps both shared reads with the initial chat layout', async () => {
+  const requests = [];
+  const { api, context } = await loadAppHarness({
+    setTimeout: () => 1,
+    fetch: async path => {
+      requests.push([path, context.__appRenderCount]);
+      return new Promise(() => {});
+    },
+  });
+  api.state.token = 'token';
+  api.state.authSession = { id: 'viewer' };
+  api.state.sessions = [{ id: 'opening', cwd: '/repo', updatedAt: 100, settings: { metadata: {} } }];
+  const before = context.__appRenderCount;
+  const pending = api.selectSession('opening');
+  try {
+    assert.deepEqual(requests, [['/api/sessions/opening/status', before], ['/api/sessions/opening/timeline?limit=50', before]]);
+    assert.equal(context.__appRenderCount, before + 1);
+    assert.ok(context.document.querySelector('#prompt-input'));
+  } finally {
+    vm.runInContext('cancelSessionOpen()', context);
+    await pending;
+  }
+});
+
+test('a failed initial layout releases both session reads and prevents late progress', async () => {
+  const signals = [];
+  const { api, context } = await loadAppHarness({
+    fetch: async (_path, options) => {
+      signals.push(options.signal);
+      return new Promise(() => {});
+    },
+  });
+  api.state.token = 'token';
+  api.state.authSession = { id: 'viewer' };
+  api.state.sessions = [{ id: 'broken_layout', cwd: '/repo', updatedAt: 100, settings: { metadata: {} } }];
+  vm.runInContext("render = () => { throw new Error('layout failed'); }", context);
+  await assert.rejects(api.selectSession('broken_layout'), /layout failed/u);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(signals.length, 2);
+  assert.ok(signals.every(signal => signal.aborted));
 });

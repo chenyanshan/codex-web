@@ -1530,3 +1530,40 @@ test('multi-user submissions are owner-scoped and recheck project access before 
     await server.stop();
   }
 });
+
+test('a summary receipt avoids duplicate history reads and preserves full responses for the same submission', async t => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'submission-summary-'));
+  const runtime = runtimeStub();
+  const session = { id: 'existing', title: 'Session', cwd: '/tmp', settings: {}, timeline: [{ text: 'earlier' }],
+    thread: { id: 'existing', turns: [{ id: 'previous', status: 'completed', items: [] }] } };
+  let reads = 0;
+  runtime.readSession = async () => { reads++; return session; };
+  Object.assign(runtime, { readSessionMetadata: async () => ({ ...session, activeTurnId: 'turn_1' }) });
+  const server = createCodexWebServer({ auth: acceptingAuth(), config: createConfig(stateDir), runtime: runtime as any });
+  await server.start();
+  t.after(async () => { await server.stop(); await fs.rm(stateDir, { recursive: true, force: true }); });
+  const url = server.baseUrl + '/api/sessions/existing/turns';
+  const post = async (summary: boolean, id: string, text = 'continue') => {
+    const response = await fetch(url, { method: 'POST', headers: {
+      Authorization: 'Bearer token', 'Content-Type': 'application/json',
+      ...(summary ? { 'X-Codex-Session-Response': 'summary' } : {}),
+    }, body: JSON.stringify({ submissionId: id, text }) });
+    assert.ok(response.ok);
+    return response.json() as Promise<any>;
+  };
+  const first = await post(true, 'a');
+  assert.equal(first.session.title, session.title);
+  assert.equal(first.session.activeTurnId, 'turn_1');
+  assert.ok(!('timeline' in first.session) && !('thread' in first.session));
+  assert.equal(reads, 1, 'the fresh recovery baseline is the only history read before invoking the provider stub');
+  const replay = await post(false, 'a');
+  assert.deepEqual(replay.submission, first.submission);
+  assert.deepEqual(replay.session.timeline, session.timeline);
+  const [summary, full] = await Promise.all([post(true, 'b'), post(false, 'b')]);
+  assert.equal(summary.session.thread, undefined);
+  assert.deepEqual(full.session.thread, session.thread);
+  assert.equal(runtime.calls.start, 2);
+  const command = await post(true, 'c', '/help');
+  assert.deepEqual(command.session.timeline, session.timeline);
+  assert.equal(command.command.name, 'help');
+});

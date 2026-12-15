@@ -273,3 +273,58 @@ test('live arrivals during a backpressured initial replay also coalesce without 
     assert.equal(response.chunks.some(chunk => chunk.includes('slow_consumer')), false);
   } finally { response.emit('close'); }
 });
+
+test('a canonical stream seeds the first delta and coalesces only contiguous versions', async () => {
+  const bus = new CodexWebEventBus();
+  const response = new FakeSseResponse();
+  const request = Object.assign(new EventEmitter(), { socket: { destroy() {} } });
+  const runtime = { eventBus: bus, getTurnEvents: (id: string) => bus.list(id), subscribeToTurn: (id: string, listener: any) => bus.subscribe(id, listener) };
+  await streamTurnEvents({ request: request as any, response: response as any, runtime: runtime as any, turnId: 't', afterId: 0, registerSseCloser: () => () => {} });
+  try {
+    const append = (version: number, base: number, delta: string) => bus.append('t', {
+      id: 'd' + version, type: 'assistant.delta', turnId: 't', threadId: 's', itemId: 'answer',
+      phase: 'final_answer', eventType: 'delta', text: 'prefix' + delta, delta, deltaBaseVersion: base,
+      timeline: { id: 'slot', generation: 'g', version, revision: version, position: 1, aliases: [] },
+    });
+    response.blockMessageThenSlowReset();
+    append(19, 0, 'first');
+    await response.messageBlocked;
+    append(20, 19, 'x');
+    append(21, 20, 'y');
+    append(23, 22, 'z');
+    response.emit('drain');
+    await waitFor(() => response.chunks.some(chunk => chunk.includes('id: 4\n')));
+    const events = response.chunks.filter(chunk => chunk.includes('event: message')).map(chunk => JSON.parse(chunk.split('data: ')[1]));
+    assert.equal(events[0].text, 'prefixfirst');
+    assert.equal(events[1].text, undefined);
+    assert.equal(events[1].delta, 'xy');
+    assert.equal(events[1].deltaBaseVersion, 19);
+    assert.equal(events[1].timeline.version, 21);
+    assert.equal(events[2].delta, 'z');
+    assert.equal(events[2].deltaBaseVersion, 22);
+  } finally { response.emit('close'); }
+});
+
+test('an unblocked burst of canonical deltas shares a frame without delaying the seed or crossing the terminal', async () => {
+  const bus = new CodexWebEventBus();
+  const response = new FakeSseResponse();
+  const request = Object.assign(new EventEmitter(), { socket: { destroy() {} } });
+  const runtime = { eventBus: bus, getTurnEvents: (id: string) => bus.list(id), subscribeToTurn: (id: string, listener: any) => bus.subscribe(id, listener) };
+  await streamTurnEvents({ request: request as any, response: response as any, runtime: runtime as any, turnId: 't', afterId: 0, registerSseCloser: () => () => {} });
+  try {
+    const append = (version: number) => bus.append('t', { id: 'd' + version, type: 'assistant.delta', turnId: 't',
+      threadId: 's', itemId: 'a', phase: 'final_answer', eventType: 'delta', text: 'x'.repeat(version), delta: 'x',
+      deltaBaseVersion: version - 1, timeline: { id: 'slot', generation: 'g', version, revision: version, position: 1, aliases: [] } });
+    append(1);
+    await waitFor(() => response.chunks.some(chunk => chunk.includes('id: 1\n')));
+    for (let i = 2; i <= 65; i++) { append(i); await Promise.resolve(); }
+    bus.append('t', { type: 'turn.completed', id: 'finished', turnId: 't', threadId: 's', status: 'completed' });
+    await waitFor(() => response.chunks.some(chunk => chunk.includes('finished')));
+    const events = response.chunks.filter(chunk => chunk.includes('event: message')).map(chunk => JSON.parse(chunk.split('data: ')[1]));
+    assert.deepEqual(events.map(event => event.sequence), [1, 65, 66]);
+    assert.equal(events[0].text, 'x');
+    assert.equal(events[1].delta, 'x'.repeat(64));
+    assert.equal(events[1].deltaBaseVersion, 1);
+    assert.equal(events[2].type, 'turn.completed');
+  } finally { response.emit('close'); }
+});

@@ -201,3 +201,60 @@ test('a rejected mutation does not block subsequent settings writes', async (t) 
   assert.equal((await store.get('second'))?.listOrderAt, 2);
   await store.dispose();
 });
+
+test('one directory page initializes order in one commit and respects queued mutations', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-web-page-order-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const settingsPath = path.join(dir, 'settings.json');
+  const store = new FileSessionSettingsStore({ settingsPath });
+  await store.list();
+  const rename = t.mock.method(fs, 'rename');
+  const page = Array.from({ length: 100 }, (_, i) => store.updateListOrder('id' + i, createSettings('id' + i, i), i, true));
+  const initialized = await Promise.all(page);
+  assert.deepEqual(initialized.map(entry => entry.listOrderAt), Array.from({ length: 100 }, (_, i) => i));
+  assert.equal(rename.mock.calls.filter(call => call.arguments[1] === settingsPath + '.d/manifest.json').length, 1);
+  const tasks = [
+    store.updateListOrder('new', createSettings('new', 1), 10, true),
+    store.set('new', { ...createSettings('new', 2), favorite: true }),
+    store.updateListOrder('new', createSettings('new', 3), 30, false),
+    store.updateListOrder('new', createSettings('new', 4), 40, true),
+    store.updateListOrder('new', createSettings('new', 5), 50, true),
+  ];
+  const results = await Promise.all(tasks);
+  assert.deepEqual(results.map(value => value?.listOrderAt), [10, undefined, 30, 30, 30]);
+  await store.dispose();
+  const restarted = new FileSessionSettingsStore({ settingsPath });
+  assert.equal((await restarted.get('new'))?.favorite, true);
+  assert.equal((await restarted.get('new'))?.listOrderAt, 30);
+  assert.equal((await restarted.list()).length, 101);
+  await restarted.dispose();
+});
+
+test('an unreadable shard and a failed write do not hide successful initializations in the same page', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-web-order-isolation-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const settingsPath = path.join(dir, 'settings.json');
+  const initial = new FileSessionSettingsStore({ settingsPath });
+  await initial.set('broken', createSettings('broken', 1));
+  await initial.dispose();
+  const manifest = JSON.parse(await fs.readFile(settingsPath + '.d/manifest.json', 'utf8'));
+  const broken = path.join(settingsPath + '.d', manifest.sessions.broken.file);
+  await fs.writeFile(broken, 'invalid JSON');
+  const store = new FileSessionSettingsStore({ settingsPath });
+  const write = fs.writeFile;
+  t.mock.method(fs, 'writeFile', async (...args: Parameters<typeof write>) => {
+    if (String(args[1]).includes('"bridgeSessionId":"unwritable"')) throw new Error('write failed');
+    return write(...args);
+  });
+  const results = await Promise.allSettled(['first', 'broken', 'unwritable', 'last'].map((id, i) =>
+    store.updateListOrder(id, createSettings(id, i), i, true)));
+  assert.deepEqual(results.map(result => result.status), ['fulfilled', 'rejected', 'rejected', 'fulfilled']);
+  await store.dispose();
+  const reloaded = new FileSessionSettingsStore({ settingsPath });
+  assert.equal((await reloaded.get('first'))?.listOrderAt, 0);
+  assert.equal((await reloaded.get('last'))?.listOrderAt, 3);
+  assert.equal(await reloaded.get('unwritable'), null);
+  await assert.rejects(reloaded.get('broken'), SyntaxError);
+  assert.equal(await fs.readFile(broken, 'utf8'), 'invalid JSON');
+  await reloaded.dispose();
+});

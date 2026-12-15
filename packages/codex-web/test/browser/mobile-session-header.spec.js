@@ -36,7 +36,8 @@ test('mobile header keeps essential status visible and moves full context into t
     });
     expect(geometry.height).toBeLessThanOrEqual(90);
     expect(geometry.clipped).toBe(false); expect(geometry.width).toBeLessThanOrEqual(info.project.use.viewport.width);
-    for (const selector of ['#back-to-list-button', '#visible-stop-button', '#settings-toggle']) {
+    await expect(page.locator('#visible-stop-button')).toHaveCount(0);
+    for (const selector of ['#back-to-list-button', '#send-button', '#settings-toggle']) {
       const box = await page.locator(selector).boundingBox(); expect(box.width).toBeGreaterThanOrEqual(44); expect(box.height).toBeGreaterThanOrEqual(44);
     }
     await page.screenshot({ path: `${evidence}/header-${info.project.name}-${language}-${layout}-${theme}.png` });
@@ -47,6 +48,10 @@ test('mobile header keeps essential status visible and moves full context into t
   expect((await header.boundingBox()).height).toBeLessThanOrEqual(90);
   await page.locator('#prompt-input').fill('Keep this draft / 保留草稿');
   await page.locator('#settings-toggle').click();
+  const stop = page.locator('.settings-drawer #stop-button');
+  await expect(stop).toBeInViewport();
+  expect((await stop.boundingBox()).height).toBeGreaterThanOrEqual(44);
+  expect((await stop.boundingBox()).width).toBeGreaterThanOrEqual(44);
   const context = page.locator('.session-context');
   await expect(context).toContainText(title); await expect(context).toContainText(project); await expect(context).toContainText(objective); await expect(context).toContainText('目标进行中');
   await expect(context.locator('.goal-objective')).toBeHidden();

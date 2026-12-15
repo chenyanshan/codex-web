@@ -1391,6 +1391,7 @@ async function handleRequest({
       const execution = await submitSessionSubmission({
         body,
         forcedSessionId: sessionId,
+        summaryOnly: request.headers['x-codex-session-response'] === 'summary',
         principal,
         identityStore,
         identityState,
@@ -2679,7 +2680,9 @@ function principalForShareCreator(
 interface SessionSubmissionExecution {
   created: boolean;
   record: CodexWebSessionSubmissionRecord;
-  response: Record<string, unknown>;
+  hydrateSession?: boolean;
+  summary?: Promise<Record<string, unknown>>;
+  full?: Promise<Record<string, unknown>>;
 }
 
 interface SessionSubmissionMetadata {
@@ -2692,7 +2695,7 @@ interface SessionSubmissionMetadata {
 interface SessionSubmissionTarget {
   externalSessionId: string;
   runtimeSessionId: string;
-  runtimeSession: CodexWebSession;
+  runtimeSession: CodexWebSession | null;
   appSession: CodexWebAppSession | null;
   project: CodexWebProject | null;
   identityState: CodexWebIdentityState | null;
@@ -2849,6 +2852,7 @@ async function submitSessionSubmission({
   attachmentStore,
   metadata,
   submissionDeliveryMode,
+  summaryOnly = false,
 }: {
   body: Record<string, unknown>;
   forcedSessionId: string | null;
@@ -2863,11 +2867,12 @@ async function submitSessionSubmission({
   attachmentStore: FileAttachmentStore;
   metadata?: SessionSubmissionMetadata;
   submissionDeliveryMode?: WebhookDeliveryMode;
-}): Promise<SessionSubmissionExecution> {
+  summaryOnly?: boolean;
+}) {
   const submissionId = normalizeSessionSubmissionId(body.submissionId);
   const payload = normalizeSessionSubmissionPayload(body, forcedSessionId);
   const payloadHash = hashSessionSubmissionPayload(payload);
-  return runSessionSubmissionOperation({
+  const execution = await runSessionSubmissionOperation({
     operations,
     store,
     ownerUserId: principal.userId,
@@ -2918,6 +2923,14 @@ async function submitSessionSubmission({
       });
     },
   });
+  // Concurrent requests share one execution regardless of response format.
+  // Keep the existing full response for commands and clients that need it.
+  const { created, record, hydrateSession } = execution;
+  const format = summaryOnly && record.result?.type !== 'command' ? 'summary' : 'full';
+  const response = execution[format] ??= presentSessionSubmissionResponse({
+    current: record, principal, identityStore, identityState, runtime, hydrateSession, summaryOnly: format === 'summary',
+  });
+  return { created, record, response: await response };
 }
 
 async function runSessionSubmissionOperation({
@@ -2983,11 +2996,7 @@ async function advanceSessionSubmission({
         runtime,
         intent: 'read',
       });
-      return {
-        created,
-        record: current,
-        response: await presentSessionSubmissionResponse({ current, principal, identityStore, identityState, runtime }),
-      };
+      return { created, record: current };
     }
 
     if (current.status === 'outcome_unknown' || shouldRecoverSessionSubmission(current)) {
@@ -2998,10 +3007,7 @@ async function advanceSessionSubmission({
         ? await markSessionSubmissionTurnSubmitted(store, current, recoveredTurnId)
         : await store.update(current.ownerUserId, current.id, value => value.status === 'submitted' ? value
           : ({ ...value, status: 'outcome_unknown', updatedAt: new Date().toISOString() }));
-      return {
-        created, record: current,
-        response: await presentSessionSubmissionResponse({ current, principal, identityStore, identityState, runtime, hydrateSession: false }),
-      };
+      return { created, record: current, hydrateSession: false };
     }
 
     let target = await resolveSessionSubmissionTarget({
@@ -3043,7 +3049,7 @@ async function advanceSessionSubmission({
     };
     const multiUser = isMultiUserSubmission(target.identityState ?? identityState, principal);
     const projectCwd = normalizeOptionalString(target.project?.cwd)
-      || normalizeOptionalString(target.runtimeSession.cwd)
+      || normalizeOptionalString(target.runtimeSession?.cwd)
       || (!multiUser ? normalizeOptionalString(config.defaultCwd) : '');
     const input = await normalizeStartTurnInput({
       body: turnBody,
@@ -3063,7 +3069,8 @@ async function advanceSessionSubmission({
     if (multiUser && target.appSession) {
       input.runtimeEnv = codexWebLocalApiEnvironment(localApiUrl);
     }
-    const baselineSession = await runtime.readSession(target.runtimeSessionId) ?? target.runtimeSession;
+    const baselineSession = await runtime.readSession(target.runtimeSessionId, { submissionBaseline: true }) ?? target.runtimeSession;
+    if (!baselineSession) throw createHttpError(404, 'session_not_found', 'Session was not found.');
     // The persisted submission identity also binds the optimistic message to
     // both its live event and the native history's initial user entry.
     input.clientMessageId = stableIdHash(current.id, 24);
@@ -3114,11 +3121,7 @@ async function advanceSessionSubmission({
           : null;
         if (recoveredAfterError) {
           current = await markSessionSubmissionTurnSubmitted(store, current, recoveredAfterError);
-          return {
-            created,
-            record: current,
-            response: await presentSessionSubmissionResponse({ current, principal, identityStore, identityState, runtime }),
-          };
+          return { created, record: current };
         }
         throw error;
       }
@@ -3149,11 +3152,7 @@ async function advanceSessionSubmission({
         updatedAt: new Date().toISOString(),
       });
     }
-    return {
-      created,
-      record: current,
-      response: await presentSessionSubmissionResponse({ current, principal, identityStore, identityState, runtime }),
-    };
+    return { created, record: current };
   } catch (error) {
     const normalizedError = normalizeSubmissionExecutionError(error);
     const stored = await store.read(record.ownerUserId, record.id);
@@ -3201,6 +3200,9 @@ async function resolveSessionSubmissionTarget({
   const multiUser = isMultiUserSubmission(identityState, principal);
   const requestedSessionId = record.payload.sessionId;
   if (requestedSessionId) {
+    // Text-only sends need no filesystem scope. The fresh pre-start read below
+    // checks existence and records all turn IDs for uncertain-delivery recovery.
+    const needsScope = record.payload.attachments.length > 0 || record.payload.attachmentIds.length > 0;
     if (multiUser) {
       if (!identityStore || !identityState) {
         throw createHttpError(503, 'identity_store_unavailable', 'Multi-user identity state is unavailable.');
@@ -3213,8 +3215,8 @@ async function resolveSessionSubmissionTarget({
       if (resolved.appSession.archived) {
         throw createHttpError(409, 'session_archived', 'Unarchive this session before making changes.');
       }
-      const runtimeSession = await runtime.readSession(resolved.appSession.codexThreadId);
-      if (!runtimeSession) {
+      const runtimeSession = needsScope ? await runtime.readSession(resolved.appSession.codexThreadId) : null;
+      if (needsScope && !runtimeSession) {
         throw createHttpError(404, 'session_not_found', 'Session was not found.');
       }
       return {
@@ -3230,8 +3232,8 @@ async function resolveSessionSubmissionTarget({
     if (isArchived) {
       throw createHttpError(409, 'session_archived', 'Unarchive this session before making changes.');
     }
-    const runtimeSession = await runtime.readSession(requestedSessionId);
-    if (!runtimeSession) {
+    const runtimeSession = needsScope ? await runtime.readSession(requestedSessionId) : null;
+    if (needsScope && !runtimeSession) {
       throw createHttpError(404, 'session_not_found', 'Session was not found.');
     }
     return {
@@ -3662,6 +3664,7 @@ async function presentSessionSubmissionResponse({
   identityState,
   runtime,
   hydrateSession = true,
+  summaryOnly = false,
 }: {
   current: CodexWebSessionSubmissionRecord;
   principal: CodexWebPrincipal;
@@ -3669,12 +3672,14 @@ async function presentSessionSubmissionResponse({
   identityState: CodexWebIdentityState | null;
   runtime: CodexWebRuntime;
   hydrateSession?: boolean;
+  summaryOnly?: boolean;
 }): Promise<Record<string, unknown>> {
   let session: unknown = null;
   if (hydrateSession && current.runtimeSessionId) {
     // Session details are optional response enrichment; a transient read failure
     // must not turn an already-persisted submission into an HTTP failure.
-    const runtimeSession = await runtime.readSession(current.runtimeSessionId).catch((error) => {
+    const read = summaryOnly && runtime.readSessionMetadata ? runtime.readSessionMetadata : runtime.readSession;
+    const runtimeSession = await read.call(runtime, current.runtimeSessionId).catch((error) => {
       writeInternalWarning({
         code: 'session_response_hydration_failed',
         message: error instanceof Error ? error.message : String(error),
@@ -3695,12 +3700,13 @@ async function presentSessionSubmissionResponse({
             runtimeSession,
             appSession,
             project,
+            includeDetails: !summaryOnly,
             canRename: canWriteResolvedAppSession(freshState, principal, appSession),
             includeWorkDetails: canViewProjectWorkDetails(principal, project),
           });
         }
       } else {
-        session = runtimeSession;
+        session = summaryOnly ? presentSessionSummary(runtimeSession) : runtimeSession;
       }
     }
   }
@@ -4949,6 +4955,7 @@ async function handleMultiUserRequest({
       const execution = await submitSessionSubmission({
         body,
         forcedSessionId: sessionId,
+        summaryOnly: request.headers['x-codex-session-response'] === 'summary',
         principal,
         identityStore,
         identityState,
@@ -8198,6 +8205,14 @@ export async function streamTurnEvents({
             return;
           }
           continue;
+        }
+        const next = liveEvents[0]?.event;
+        if (liveEvents.length === 1 && next?.type === 'assistant.delta'
+          && next.eventType === 'delta' && next.deltaBaseVersion) {
+          // Send the seed immediately. Let adjacent compact deltas from the
+          // same provider burst merge before paying for another SSE envelope.
+          await new Promise<void>(resolve => setImmediate(resolve));
+          if (closed || slowConsumerResetPending) continue;
         }
         const entry = liveEvents.shift();
         if (entry) {

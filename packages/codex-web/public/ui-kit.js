@@ -323,13 +323,12 @@
 
     function renderTrailingControls({ desktop = true, includeNewSessionSettings = false } = {}) {
       const current = state();
-      const stop = `<button class="ghost composer-stop-button" id="visible-stop-button" type="button"${current.pendingTurn && current.turnId ? '' : ' hidden'} aria-label="${label('Stop')}"${context.stopTurnBusyAttributes()}>${icon('stop', { className: 'button-icon' })}<span>${label('Stop')}</span></button>`;
       const send = `<button class="primary icon-button compact-send${!current.pendingTurn && !current.prompt.trim() ? ' is-empty' : ''}" type="submit" id="send-button" aria-label="Send" title="Send"${disabled(current.submissionSending || context.hasUploadingComposerAttachments())}>${icon('arrowUp', { className: 'button-icon' })}<span class="visually-hidden">Send</span></button>`;
       if (!desktop) {
         const settingsButton = includeNewSessionSettings && context.canConfigureNewSessionDraft() ? renderSettingsButton({ compact: true }) : '';
-        return `<div class="composer-trailing-controls${settingsButton ? ' has-new-session-settings' : ''}">${settingsButton}${stop}${send}</div>`;
+        return `<div class="composer-trailing-controls${settingsButton ? ' has-new-session-settings' : ''}">${settingsButton}${send}</div>`;
       }
-      return `<div class="composer-trailing-controls"><button class="ghost icon-button compact-refresh${Date.now() < refreshUntil ? ' is-spinning' : ''}" type="button" id="composer-refresh-button" aria-label="Refresh session" title="Refresh session">${icon('refresh', { className: 'button-icon' })}</button>${stop}${send}</div>`;
+      return `<div class="composer-trailing-controls"><button class="ghost icon-button compact-refresh${Date.now() < refreshUntil ? ' is-spinning' : ''}" type="button" id="composer-refresh-button" aria-label="Refresh session" title="Refresh session">${icon('refresh', { className: 'button-icon' })}</button>${send}</div>`;
     }
 
     function renderMessageEditor({ desktop = true } = {}) {

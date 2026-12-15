@@ -185,3 +185,28 @@ test('activity bursts retain the latest revision and emit health changes immedia
     assert.equal(internal.activityEmissions.size, 0);
   } finally { await runtime.stop(); }
 });
+
+test('an idle submission reads all provider turn ids afresh but builds the timeline only on the conflict check', async t => {
+  const reconcile = t.mock.method(CanonicalTimelineStore.prototype, 'reconcile');
+  let reads = 0;
+  const runtime = new CodexWebRuntime({ codexBin: 'codex', defaultCwd: '/tmp', client: {
+    readThread: async (_id: string, include: boolean) => {
+      assert.equal(include, true);
+      reads++;
+      return { threadId: 's', cwd: '/tmp', title: 'Test', updatedAt: 10, turns: [
+        { id: 'old', status: 'completed', items: [] },
+        { id: 'current', status: reads === 1 ? 'completed' : 'inProgress', items: [] },
+      ] };
+    },
+    startTurn: async () => { throw new Error('must not submit into an active thread'); },
+  } as any });
+  try {
+    const baseline = await runtime.readSession('s', { submissionBaseline: true });
+    assert.deepEqual(baseline?.thread.turns?.map(turn => turn.id), ['old', 'current']);
+    assert.equal(baseline?.activeTurnId, null);
+    assert.equal(reconcile.mock.callCount(), 0);
+    await assert.rejects(runtime.startTurn('s', { text: 'next' }), /already has an active turn/u);
+    assert.equal(reads, 2);
+    assert.equal(reconcile.mock.callCount(), 1);
+  } finally { await runtime.stop(); }
+});

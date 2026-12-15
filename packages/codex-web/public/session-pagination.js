@@ -277,7 +277,8 @@
           state.sessions = allowCached && scopeMatchesQuery(scope, query) ? state.sessionsByScope[scope].slice(0, MAX_WINDOW_SIZE) : [];
           state.sessionsScope = scope;
         }
-        if (renderAfter) render();
+        // Auth recovery owns the initial render for a pending identity.
+        if (renderAfter && !confirmation) render();
       }
       if (begin) begin(run(operation));
       return subscription;

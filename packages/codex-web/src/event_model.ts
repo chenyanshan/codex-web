@@ -24,6 +24,8 @@ export type CodexWebEvent = { timeline?: TimelineIdentity; timelineCheckpoint?: 
     phase: string | null;
     itemId?: string;
     eventType?: 'started' | 'delta' | 'completed';
+    /** Zero identifies an inserted slot. Positive values identify the exact base of a compact update. */
+    deltaBaseVersion?: number;
     delta?: string;
     raw?: unknown;
   }
@@ -79,7 +81,9 @@ export function presentCodexWebEvent(
       }
       return {
         ...base,
-        ...(!shouldCompactAssistantDelta(event, options) ? { text: event.text } : {}),
+        ...(shouldCompactAssistantDelta(event, options)
+          ? (event.deltaBaseVersion != null ? { deltaBaseVersion: event.deltaBaseVersion } : {})
+          : { text: event.text }),
         phase: event.phase,
         ...(event.itemId ? { itemId: event.itemId } : {}),
         ...(event.eventType ? { eventType: event.eventType } : {}),
@@ -150,6 +154,7 @@ function shouldCompactAssistantDelta(
   options: { compactAssistantDelta?: boolean },
 ): boolean {
   return options.compactAssistantDelta === true
+    && event.deltaBaseVersion !== 0
     && event.eventType === 'delta'
     && typeof event.delta === 'string'
     && event.delta.length > 0;

@@ -12,6 +12,19 @@ const STREAM_KEYS = ['output', 'stdout', 'stderr'] as const;
 
 const eventByteSizes = new WeakMap<object, number>();
 const deltaMetrics = new WeakMap<object, { bytes: number; first: number; last: number }>();
+interface ProjectionMetrics {
+  utf8: number;
+  encoded: number;
+  last: number;
+  window?: { head: string; tail: string };
+}
+const projectionMetrics = new WeakMap<object, ProjectionMetrics>();
+const markerBytes = Buffer.byteLength(TRUNCATION_MARKER);
+const encodedMarkerBytes = Buffer.byteLength(JSON.stringify(TRUNCATION_MARKER)) - 2;
+const headBytes = Math.floor((MAX_STREAM_TEXT_BYTES - markerBytes) * 0.6);
+function joinsSurrogates(last: number, first: number): boolean {
+  return last >= 0xD800 && last <= 0xDBFF && first >= 0xDC00 && first <= 0xDFFF;
+}
 function deltaSize(event: Extract<CodexWebEvent, {type: 'assistant.delta'}>) {
   let metrics = deltaMetrics.get(event);
   if (!metrics) {
@@ -43,7 +56,9 @@ export function boundEventForRetention(event: CodexWebEvent): CodexWebEvent {
         : undefined;
       return {
         ...event,
-        text: event.eventType === 'delta' && delta ? '' : truncateUtf8(event.text, MAX_STREAM_TEXT_BYTES),
+        text: event.eventType === 'delta' && delta
+          ? event.deltaBaseVersion === 0 ? truncateUtf8(event.text || delta, MAX_STREAM_TEXT_BYTES) : ''
+          : truncateUtf8(event.text, MAX_STREAM_TEXT_BYTES),
         ...(delta !== undefined ? { delta } : {}),
         ...(raw !== undefined ? { raw } : {}),
       };
@@ -220,16 +235,56 @@ export function mergeProjectedAssistantUpdate(
   previous: CodexWebEvent | null,
   incoming: Extract<CodexWebEvent, { type: 'assistant.delta' }>,
 ): Extract<CodexWebEvent, { type: 'assistant.delta' }> {
-  if (incoming.eventType !== 'delta' || !incoming.delta) {
+  if (incoming.eventType !== 'delta' || !incoming.delta || incoming.text) {
     return incoming;
   }
-  const previousText = previous?.type === 'assistant.delta' || previous?.type === 'assistant.final'
-    ? previous.text
-    : '';
-  return {
-    ...incoming,
-    text: mergeBoundedStreamText(previousText, incoming.text, incoming.delta),
+  const prior = previous?.type === 'assistant.delta' || previous?.type === 'assistant.final' ? previous : null;
+  const text = prior?.text ?? '';
+  // Compact events contain additions, including legitimate repeated tokens.
+  // Account for only the addition so that reading the cumulative string does
+  // not flatten it or serialize it again on every frame.
+  const before: ProjectionMetrics = prior && projectionMetrics.get(prior) || {
+    utf8: Buffer.byteLength(text), encoded: Buffer.byteLength(JSON.stringify(text)) - 2,
+    last: text.charCodeAt(text.length - 1),
   };
+  const delta = deltaSize(incoming);
+  const joined = joinsSurrogates(before.last, delta.first);
+  const metrics: ProjectionMetrics = {
+    utf8: before.utf8 + Buffer.byteLength(incoming.delta) - (joined ? 2 : 0),
+    encoded: before.encoded + delta.bytes - (joined ? 8 : 0),
+    last: delta.last,
+  };
+  let next = text + incoming.delta;
+  if (before.window) {
+    const head = before.window.head;
+    let tail = before.window.tail + incoming.delta;
+    if (metrics.utf8 > MAX_STREAM_TEXT_BYTES) {
+      // Reapply truncateUtf8's fixed head and rolling suffix. Drop just enough
+      // complete code points from the previous marker and tail to fit.
+      let offset = 0;
+      while (metrics.utf8 + markerBytes > MAX_STREAM_TEXT_BYTES) {
+        const point = tail.codePointAt(offset)!;
+        offset += point > 0xFFFF ? 2 : 1;
+        metrics.utf8 -= point < 0x80 ? 1 : point < 0x800 ? 2 : point <= 0xFFFF ? 3 : 4;
+      }
+      metrics.utf8 += markerBytes;
+      metrics.encoded += encodedMarkerBytes - (Buffer.byteLength(JSON.stringify(tail.slice(0, offset))) - 2);
+      tail = TRUNCATION_MARKER + tail.slice(offset);
+    }
+    metrics.window = { head, tail };
+    next = head + tail;
+  } else if (metrics.utf8 > MAX_STREAM_TEXT_BYTES) {
+    next = truncateUtf8(next, MAX_STREAM_TEXT_BYTES);
+    // The ASCII marker fills any space before the next multi-byte boundary.
+    const head = sliceUtf8ByBytes(next, headBytes, false);
+    metrics.window = { head, tail: next.slice(head.length) };
+    metrics.utf8 = Buffer.byteLength(next);
+    metrics.encoded = Buffer.byteLength(JSON.stringify(next)) - 2;
+  }
+  const projected = { ...incoming, text: next };
+  projectionMetrics.set(projected, metrics);
+  eventByteSizes.set(projected, retainedEventSize(incoming) + metrics.encoded);
+  return projected;
 }
 
 export function truncateUtf8(value: string, maxBytes: number): string {
@@ -237,7 +292,6 @@ export function truncateUtf8(value: string, maxBytes: number): string {
   if (byteLength <= maxBytes) {
     return value;
   }
-  const markerBytes = Buffer.byteLength(TRUNCATION_MARKER);
   if (maxBytes <= markerBytes) {
     return sliceUtf8ByBytes(value, Math.max(0, maxBytes), false);
   }
@@ -355,12 +409,20 @@ export function coalesceLiveEvent(previous: CodexWebEvent, incoming: CodexWebEve
     && Boolean(previous.itemId) && previous.itemId === incoming.itemId && previous.phase === incoming.phase
     && previous.eventType === 'delta' && incoming.eventType === 'delta'
     && typeof previous.delta === 'string' && typeof incoming.delta === 'string') {
+    // A seed carries full text. Do not merge across a seed or a missing version.
+    if (previous.timeline && (!previous.deltaBaseVersion || previous.timeline.version !== incoming.deltaBaseVersion
+      || previous.timeline.position !== incoming.timeline?.position)) return null;
     const before = deltaSize(previous), next = deltaSize(incoming);
     // Joining two escaped lone surrogates turns twelve JSON bytes into four UTF-8 bytes.
-    const joinedPair = before.last >= 0xD800 && before.last <= 0xDBFF && next.first >= 0xDC00 && next.first <= 0xDFFF ? 8 : 0;
+    const joinedPair = joinsSurrogates(before.last, next.first) ? 8 : 0;
     const merged = { ...incoming, delta: previous.delta + incoming.delta };
+    let versionBytes = 0;
+    if (previous.timeline) {
+      merged.deltaBaseVersion = previous.deltaBaseVersion;
+      versionBytes = String(merged.deltaBaseVersion).length - String(incoming.deltaBaseVersion).length;
+    }
     deltaMetrics.set(merged, { bytes: before.bytes + next.bytes - joinedPair, first: previous.delta ? before.first : next.first, last: incoming.delta ? next.last : before.last });
-    eventByteSizes.set(merged, retainedEventSize(incoming) + before.bytes - joinedPair);
+    eventByteSizes.set(merged, retainedEventSize(incoming) + before.bytes - joinedPair + versionBytes);
     return merged;
   }
   if (previous.type === 'batch.updated' && incoming.type === 'batch.updated' && previous.batchId === incoming.batchId) {

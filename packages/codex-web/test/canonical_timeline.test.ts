@@ -240,3 +240,37 @@ test('delta deadline and close flush writes; WAL permissions and secure deletion
     assert.equal(statSync(path + '-wal').size, 0, 'deleted text is not retained in the WAL');
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('only new canonical slots seed a full delta, including across a flush', () => {
+  const store = new CanonicalTimelineStore();
+  try {
+    const first = store.upsertDelta('s', message('a', 'x'));
+    const pending = store.upsertDelta('s', message('a', 'xy'));
+    assert.equal(first.deltaBaseVersion, 0);
+    assert.equal(pending.deltaBaseVersion, first.timeline!.version);
+    store.flush();
+    assert.equal(Object.hasOwn(store.list('s')[0]!, 'deltaBaseVersion'), false);
+    assert.equal(store.upsertDelta('s', message('a', 'xyz')).deltaBaseVersion, pending.timeline!.version);
+    assert.equal(store.upsertDelta('s', message('b', 'y')).deltaBaseVersion, 0);
+  } finally { store.close(); }
+});
+
+test('reconciliation reads a bounded number of checkpoints and preserves revision order across retention and oversized rows', () => {
+  const store = new CanonicalTimelineStore({ maxEntriesPerSession: 4, maxBytes: 4096 });
+  const checkpoint = store.checkpoint.bind(store);
+  let reads = 0;
+  store.checkpoint = session => { reads++; return checkpoint(session); };
+  try {
+    const older = Array.from({ length: 1000 }, (_, i) => message('old-' + i));
+    const result = store.reconcile('s', [...older, message('a'), message('huge', 'x'.repeat(5000)), message('b'), message('c')]);
+    assert.ok(reads <= 3, 'checkpoint reads ' + reads);
+    assert.equal(result.items.length, 1004);
+    assert.equal(result.checkpoint.revision, 5);
+    assert.deepEqual(result.items.slice(-4).map(item => item.timeline!.version), [2, 5, 4, 5]);
+    assert.deepEqual(store.list('s').map(item => item.itemId), ['a', 'b', 'c']);
+    const next = store.upsertDelta('s', message('c', 'updated'));
+    assert.equal(next.deltaBaseVersion, 5);
+    assert.equal(next.timeline!.revision, 6);
+    assert.equal(store.checkpoint('s').revision, 6);
+  } finally { store.close(); }
+});

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CodexWebEventBus } from '../src/event_bus.js';
+import { coalesceLiveEvent, MAX_STREAM_TEXT_BYTES, retainedEventSize, truncateUtf8 } from '../src/event_memory.js';
 
 test('event bus appends, replays after sequence, and notifies subscribers', () => {
   const bus = new CodexWebEventBus({ maxEventsPerTurn: 10 });
@@ -375,4 +376,80 @@ test('live listeners do not prevent old turn state from being evicted', () => {
   assert.deepEqual(seen, ['evt_old', 'evt_old_live']);
   unsubscribe();
   assert.equal(bus.retentionStats().listeners, 0);
+});
+
+test('compact assistant snapshots append repeated text, escaped characters and surrogate pairs losslessly', () => {
+  const bus = new CodexWebEventBus();
+  let text = '';
+  for (const delta of ['x', 'x', 'x', '多', '多', '\n"\\', '\ud83c', '\udf0a', '🌊']) {
+    text += delta;
+    bus.append('turn', { type: 'assistant.delta', eventType: 'delta', turnId: 'turn', threadId: 'thread', itemId: 'answer',
+      id: 'd' + text.length, phase: 'final_answer', text, delta });
+    const projection = bus.snapshot('turn')[0]!.event;
+    assert.equal(projection.type, 'assistant.delta');
+    assert.equal(projection.text, text);
+    const bytes = bus.list('turn').concat(bus.snapshot('turn')).reduce((sum, { event }) => sum + Buffer.byteLength(JSON.stringify(event)), 0);
+    assert.equal(bus.retentionStats().totalBytes, bytes);
+  }
+});
+
+test('compact assistant projection accounts for bytes without re-serializing all previous text per frame', () => {
+  const bus = new CodexWebEventBus();
+  const stringify = JSON.stringify;
+  let characters = 0;
+  try {
+    JSON.stringify = ((value: unknown) => {
+      const json = stringify(value);
+      characters += json.length;
+      return json;
+    }) as typeof JSON.stringify;
+    for (let i = 0; i < 1000; i++) {
+      bus.append('turn', { type: 'assistant.delta', eventType: 'delta', turnId: 'turn', threadId: 'thread', itemId: 'answer',
+        id: 'd' + i, phase: 'final_answer', text: '', delta: 'line ' + i + '\n' });
+    }
+  } finally { JSON.stringify = stringify; }
+  assert.ok(characters < 500_000, 'serialized ' + characters + ' chars');
+  const projection = bus.snapshot('turn')[0]!.event;
+  assert.equal(projection.type, 'assistant.delta');
+  assert.equal(projection.text, Array.from({ length: 1000 }, (_, i) => 'line ' + i + '\n').join(''));
+});
+
+test('rolling a full assistant snapshot keeps the exact bounded head, marker and UTF-8 tail', () => {
+  const bus = new CodexWebEventBus({ maxEventsPerTurn: 5 });
+  const event = { type: 'assistant.delta', turnId: 't', threadId: 's', itemId: 'a', phase: 'final_answer' } as const;
+  let text = '🌊'.repeat(MAX_STREAM_TEXT_BYTES / 4);
+  bus.append('t', { ...event, id: 'seed', text, eventType: 'started' });
+  const deltas = ['a', 'a', '\n"\\', '🌊', '片段', '\ud83c', '\udf0a', 'x'.repeat(65535), '🌊'.repeat(10000), '\n'.repeat(100), 'b'];
+  let serialized = 0;
+  const stringify = JSON.stringify;
+  for (const [i, delta] of deltas.entries()) {
+    try {
+      JSON.stringify = ((value: unknown) => {
+        const json = stringify(value);
+        serialized += json.length;
+        return json;
+      }) as typeof JSON.stringify;
+      bus.append('t', { ...event, id: String(i), text: '', delta, eventType: 'delta' });
+    } finally { JSON.stringify = stringify; }
+    text = truncateUtf8(text + delta, MAX_STREAM_TEXT_BYTES);
+    const snapshot = bus.snapshot('t')[0]!.event;
+    assert.equal(snapshot.type, 'assistant.delta');
+    assert.ok(snapshot.text === text, 'different retained text after delta ' + i);
+    assert.equal(retainedEventSize(snapshot), Buffer.byteLength(stringify(snapshot)));
+  }
+  assert.ok(serialized < 1_200_000, 'serialized ' + serialized + ' chars');
+});
+
+test('coalesced frame accounting includes base version digit changes and split surrogate pairs', () => {
+  const delta = (version: number, value: string) => ({
+    id: 'd' + version, type: 'assistant.delta' as const, eventType: 'delta' as const, turnId: 't', threadId: 's',
+    itemId: 'a', phase: 'final_answer', text: '', delta: value, deltaBaseVersion: version - 1,
+    timeline: { id: 'slot', generation: 'g', version, revision: version, position: 1, aliases: [] },
+  });
+  const merged = coalesceLiveEvent(delta(10, '\ud83c'), delta(11, '\udf0a'))!;
+  assert.equal(merged.type, 'assistant.delta');
+  assert.equal(merged.deltaBaseVersion, 9);
+  assert.equal(merged.delta, '🌊');
+  assert.equal(retainedEventSize(merged), Buffer.byteLength(JSON.stringify(merged)));
+  assert.equal(coalesceLiveEvent(merged, delta(13, '!')), null);
 });

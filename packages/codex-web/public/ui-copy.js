@@ -334,6 +334,7 @@
       'Available in trusted-team mode': '仅在可信团队模式下可用',
       'Current turn is running.': '当前任务正在运行。',
       Stop: '停止',
+      'Stop current turn': '停止当前任务',
       'No context yet.': '暂无上下文。',
       Error: '错误',
       'Approval requested': '请求审批',

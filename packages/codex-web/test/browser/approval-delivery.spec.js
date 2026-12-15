@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { expectRunningStop } from './helpers/turn-controls.js';
 
 test.use({ serviceWorkers: 'block' });
 
@@ -147,7 +148,7 @@ test('execution observation loss retains the draft and active turn until officia
   await emit({ type: 'approval.resolved', approvalId: 'approval_browser_fixture', decision: 'accepted' });
   await emit({ type: 'turn.observation_interrupted' });
   await expect(page.locator('.composer-status')).toContainText('Status awaiting sync');
-  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
+  await expectRunningStop(page);
   await expect(page.locator('#prompt-input')).toHaveValue('Keep my next instruction');
   await expect(page.locator('#timeline')).not.toContainText('Turn failed');
   await emit({ type: 'assistant.delta', itemId: 'recovered_output', text: 'Observed again', phase: 'commentary' });

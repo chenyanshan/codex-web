@@ -327,3 +327,28 @@ test('DefaultCodexNativeProviderPlugin.reconnectProfile coalesces concurrent rec
   await plugin.stop();
   assert.equal(stopped, 1);
 });
+
+test('a starting local server is probed early with capped backoff, and shutdown cancels the next probe', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let attempts = 0;
+  const client = new CodexAppClient({ codexCliBin: '/fixture/codex', webSocketFactory: () => {
+    attempts++;
+    throw new Error('not listening yet');
+  } });
+  const connection = client.connectWebSocket();
+  const settled = () => new Promise<void>(resolve => setImmediate(resolve));
+  await settled();
+  for (const [i, delay] of [20, 40, 80, 160, 250, 250].entries()) {
+    t.mock.timers.tick(delay - 1);
+    await settled();
+    assert.equal(attempts, i + 1);
+    t.mock.timers.tick(1);
+    await settled();
+    assert.equal(attempts, i + 2);
+  }
+  client.lifecycleGeneration++;
+  const cancelled = assert.rejects(connection, AppServerObservationInterruptedError);
+  t.mock.timers.tick(250);
+  await cancelled;
+  assert.equal(attempts, 7);
+});

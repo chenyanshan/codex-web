@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { expectRunningStop } from './helpers/turn-controls.js';
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -107,7 +108,7 @@ test(`HTML gateway ${statuses.join('/')} failures retry the same SSE cursor with
   await expect(page.locator('.composer-error')).toHaveCount(0);
   expect(await page.evaluate(() => globalThis.__weakNet.state.pendingTurn)).toBe(true);
   expect(requests.slice(1).every((url) => url.searchParams.get('after') === '7')).toBe(true);
-  await expect(page.locator('#visible-stop-button')).toBeVisible();
+  await expectRunningStop(page);
   for (const status of statuses) await expect(page.locator('#timeline')).not.toContainText(`HTTP ${status}`);
   release();
   await expect(page.locator('#timeline')).toContainText('Resumed answer once');
@@ -132,4 +133,31 @@ test('late model defaults preserve a manually chosen draft reasoning level', asy
   release();
   await expect.poll(() => page.evaluate(() => globalThis.__weakNet.state.modelsLoading)).toBe(false);
   await expect(page.locator('#new-session-reasoning-select')).toHaveValue('low');
+});
+
+test('the chat editor grows, shrinks on one edit, and keeps its draft and expansion controls', async ({ page }, info) => {
+  await page.goto('/');
+  await page.locator('button[data-session-id="session_browser_history"]').first().click();
+  await expect(page.locator('#timeline')).toContainText('Latest browser answer');
+  const input = page.locator('#prompt-input');
+  const expand = page.locator('#composer-expand-button');
+  await input.fill('short');
+  const small = await input.evaluate(el => el.offsetHeight);
+  const long = '检查工作区 🌊\n'.repeat(30);
+  await input.fill(long);
+  const large = await input.evaluate(el => el.offsetHeight);
+  expect(large).toBeGreaterThan(small);
+  expect(large).toBeLessThanOrEqual(220);
+  await expect(input).toHaveValue(long);
+  if (info.project.use.isMobile) {
+    await expect(expand).toBeVisible();
+    await expand.click();
+    await expect(input).toHaveValue(long);
+    expect(await input.evaluate(el => el.offsetHeight)).toBeGreaterThan(large);
+    await expand.click();
+  } else await expect(expand).toHaveCount(0);
+  await input.fill('short again');
+  await expect(expand).toBeHidden();
+  await expect(input).toHaveValue('short again');
+  expect(await input.evaluate(el => el.offsetHeight)).toBe(small);
 });

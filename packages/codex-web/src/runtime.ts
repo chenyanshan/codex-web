@@ -1141,11 +1141,11 @@ export class CodexWebRuntime {
     }
   }
 
-  async readSession(sessionId: string): Promise<CodexWebSession | null> {
-    return this.readSessionDetail(sessionId);
+  async readSession(sessionId: string, options: { submissionBaseline?: boolean } = {}): Promise<CodexWebSession | null> {
+    return this.readSessionDetail(sessionId, undefined, options.submissionBaseline);
   }
 
-  private async readSessionDetail(sessionId: string, assertCurrent?: () => void): Promise<CodexWebSession | null> {
+  private async readSessionDetail(sessionId: string, assertCurrent?: () => void, submissionBaseline = false): Promise<CodexWebSession | null> {
     const readCheckpoint = this.canonicalTimeline.checkpoint(sessionId);
     const thread = await this.readThreadSummary(sessionId, assertCurrent);
     assertCurrent?.();
@@ -1155,6 +1155,13 @@ export class CodexWebRuntime {
       return archivedThread ? await this.toSession(archivedThread, readCheckpoint, assertCurrent) : null;
     }
     this.replayPendingApprovals(sessionId);
+    // Delivery recovery needs fresh native turn IDs. A new turn performs its
+    // own fresh conflict check and reconciliation after the receipt is durable.
+    // Active threads still need the full observer/steer path immediately.
+    if (submissionBaseline && !this.activeTurnIdForThread(sessionId, thread)) {
+      const summary = await this.toSessionSummary(thread);
+      if (!summary.activeTurnId) return { ...summary, thread };
+    }
     const session = await this.toSession(thread, readCheckpoint, assertCurrent);
     assertCurrent?.();
     this.observeRecoveredTurn(session);
@@ -2233,12 +2240,18 @@ export class CodexWebRuntime {
         }
         if (event.type === 'assistant.delta' || event.type === 'assistant.final') {
           const phase = event.phase ?? (event.type === 'assistant.final' ? 'final_answer' : 'commentary');
-          const message = this.canonicalTimeline[event.type === 'assistant.delta' && event.eventType !== 'completed' ? 'upsertDelta' : 'upsert'](businessThreadId, {
+          const message: CodexWebTimelineMessage = {
             id: event.itemId ?? `assistant_${turnId}_${phase}`, kind: 'message', role: 'assistant', label: 'Assistant',
             meta: phase === 'final_answer' ? 'final' : phase, text: event.text, turnId,
             itemId: event.itemId, phase, lifecycle: event.type === 'assistant.final' ? 'completed' : event.eventType ?? 'delta',
-          });
-          event.timeline = message.timeline;
+          };
+          if (event.type === 'assistant.delta' && event.eventType !== 'completed') {
+            const update = this.canonicalTimeline.upsertDelta(businessThreadId, message);
+            event.timeline = update.timeline;
+            if (event.eventType === 'delta') event.deltaBaseVersion = update.deltaBaseVersion;
+          } else {
+            event.timeline = this.canonicalTimeline.upsert(businessThreadId, message).timeline;
+          }
         }
         event.timelineCheckpoint = event.type === 'assistant.delta' && event.timeline
           ? { generation: event.timeline.generation, revision: event.timeline.revision }
@@ -2415,15 +2428,22 @@ export class CodexWebRuntime {
     } catch {
       return null;
     }
-    const prioritized = [
-      ...fileNames.filter((name) => name.includes(threadId)),
-      ...fileNames.filter((name) => !name.includes(threadId)),
-    ];
-    for (const fileName of prioritized) {
-      assertCurrent?.();
-      const thread = await readArchivedThreadFromFile(path.join(archivedDir, fileName), threadId);
-      if (thread) {
-        return thread;
+    // Prefer the usual rollout filename. Only probe headers concurrently,
+    // never materialize multiple complete histories for a single lookup.
+    const candidates = fileNames.filter(name => name.includes(threadId));
+    const others = fileNames.filter(name => !name.includes(threadId));
+    for (const files of [candidates, others]) {
+      const width = files === candidates ? 1 : 8;
+      for (let index = 0; index < files.length; index += width) {
+        assertCurrent?.();
+        const paths = files.slice(index, index + width).map(name => path.join(archivedDir, name));
+        const matches = await Promise.all(paths.map(file => archiveMayMatch(file, threadId)));
+        for (const [offset, file] of paths.entries()) {
+          if (!matches[offset]) continue;
+          assertCurrent?.();
+          const thread = await readArchivedThreadFromFile(file, threadId);
+          if (thread) return thread;
+        }
       }
     }
     return null;
@@ -2685,13 +2705,15 @@ export class CodexWebRuntime {
       this.turnToThread.delete(turnId);
     }
     this.turnToThread.set(turnId, threadId);
-    while (this.turnToThread.size > MAX_TURN_THREAD_MAPPINGS) {
-      const oldestTurnId = this.turnToThread.keys().next().value as string | undefined;
-      if (!oldestTurnId) {
-        break;
-      }
-      this.turnToThread.delete(oldestTurnId);
+    if (this.turnToThread.size <= MAX_TURN_THREAD_MAPPINGS) return;
+    // History hydration can visit more turns than the LRU holds. An in-flight
+    // turn still needs its owner for authorization and canonical stream writes.
+    for (const [candidate, owner] of this.turnToThread) {
+      if (this.activeTurns.has(candidate) || this.activeTurnByThread.get(owner) === candidate) continue;
+      this.turnToThread.delete(candidate);
+      return;
     }
+    this.turnToThread.delete(this.turnToThread.keys().next().value!);
   }
 
   private rememberActiveTurn(threadId: string, turnId: string): void {
@@ -4306,29 +4328,33 @@ function normalizeTurnSnapshotItem(item: ProviderThreadTurnItem): CodexWebTurnSn
   };
 }
 
-async function readArchivedThreadFromFile(filePath: string, threadId: string): Promise<ProviderThreadSummary | null> {
-  // Check the first line's session_meta before reading the entire JSONL into memory.
-  let handle: fs.FileHandle | null = null;
+async function archiveMayMatch(filePath: string, threadId: string): Promise<boolean> {
+  let handle: fs.FileHandle | undefined;
   try {
     handle = await fs.open(filePath, 'r');
-    const headBuffer = Buffer.allocUnsafe(16_384);
-    const { bytesRead } = await handle.read(headBuffer, 0, headBuffer.length, 0);
-    const headText = headBuffer.subarray(0, bytesRead).toString('utf8');
-    const firstNewline = headText.indexOf('\n');
-    const firstLine = firstNewline >= 0 ? headText.slice(0, firstNewline) : headText;
-    const firstEntry = parseArchivedSessionLine(firstLine);
-    const firstPayload = firstEntry?.type === 'session_meta' && isArchivedRecord(firstEntry.payload)
-      ? firstEntry.payload
-      : null;
-    const firstId = normalizeString(firstPayload?.id);
-    if (firstId && firstId !== threadId) {
-      return null;
+    // Instructions often push session_meta past 16 KiB. Decode only a
+    // complete line, including when a read splits a UTF-8 character.
+    const chunks: Buffer[] = [];
+    for (let part = 0; part < 8; part++) {
+      const buffer = Buffer.allocUnsafe(32 * 1024);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      const bytes = buffer.subarray(0, bytesRead);
+      const end = bytes.indexOf(10);
+      chunks.push(end < 0 ? bytes : bytes.subarray(0, end));
+      if (end < 0 && bytesRead) continue;
+      const first = parseArchivedSessionLine((chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks)).toString('utf8'));
+      const id = first?.type === 'session_meta' && isArchivedRecord(first.payload) ? normalizeString(first.payload.id) : null;
+      return !id || id === threadId;
     }
+    return true; // Oversized/legacy metadata still gets the full parser.
   } catch {
-    return null;
+    return false;
   } finally {
     await handle?.close().catch(() => {});
   }
+}
+
+async function readArchivedThreadFromFile(filePath: string, threadId: string): Promise<ProviderThreadSummary | null> {
   let lines: string[] = [];
   try {
     lines = (await fs.readFile(filePath, 'utf8')).split('\n');

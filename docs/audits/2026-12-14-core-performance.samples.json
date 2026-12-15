@@ -1,0 +1,642 @@
+{
+  "base": "09bb359cbc6074d873fbb3f74710c6b1d0d8e238",
+  "runtime": {
+    "os": "macOS",
+    "arch": "arm64",
+    "node": "v24.4.1",
+    "browser": "149.0.7827.55",
+    "codex": "0.177.4"
+  },
+  "workload": {
+    "sessions": 300,
+    "turns": 1000,
+    "deltas": 2048,
+    "archives": 128
+  },
+  "gzipBytes": {
+    "before": 142166,
+    "after": 142437
+  },
+  "local-before": {
+    "node": "v24.4.1",
+    "browser": "149.0.7827.55",
+    "latency": 0,
+    "linkRtt": 0,
+    "workload": {
+      "sessions": 300,
+      "turns": 1000,
+      "deltas": 2048,
+      "archives": 128
+    },
+    "medians": {
+      "projects404": 1,
+      "streamRequests": 1,
+      "openLayouts": 8,
+      "openScript": 8.94,
+      "openLayout": 5.57,
+      "firstListHTTP": 135.3,
+      "firstListTTFB": 134.8,
+      "firstHistoryHTTP": 46.25,
+      "firstHistoryTTFB": 45.3,
+      "openToRequest": 13.05,
+      "completeDirectory": 336.9,
+      "warmDirectory": 18.3,
+      "auth": 0.57,
+      "status": 0.59,
+      "warmHistory": 1.15,
+      "pagination": 1.31,
+      "steadyDirectory": 0.92,
+      "submitHistoryReads": 4,
+      "produce": 58.11,
+      "fcp": 38,
+      "list": 333.65,
+      "listDom": 197.5,
+      "openDom": 83.6,
+      "firstDom": 205.2,
+      "lastDom": 331.95,
+      "inputHandler": 0.4,
+      "open": 207,
+      "input": 185.05,
+      "sendFirst": 320.35,
+      "sendLast": 448.45,
+      "submitBytes": 1870879,
+      "submitHTTP": 149.2,
+      "preTerminalStreams": 1,
+      "preTerminalBytes": 226568,
+      "replay": 1310.4,
+      "editBatch": 23.7,
+      "editLayouts": 371,
+      "archiveCheck": 45.28
+    },
+    "samples": [
+      {"projects404":1,"streamRequests":1,"openLayouts":8,"openScript":12.77,"openLayout":8.2,"firstListHTTP":136.6,"firstListTTFB":136,"firstHistoryHTTP":54.9,"firstHistoryTTFB":53.3,"openToRequest":19.5,"completeDirectory":342.85,"warmDirectory":4.21,"auth":0.94,"status":18.12,"warmHistory":1.37,"pagination":1.33,"steadyDirectory":1.64,"submitHistoryReads":4,"produce":57.99,"fcp":36,"list":294.1,"listDom":195.3,"openDom":89.2,"firstDom":205.5,"lastDom":327.1,"inputHandler":0.4,"open":162,"input":180.1,"sendFirst":328.5,"sendLast":465.1,"submitBytes":1870879,"submitHTTP":157.3,"preTerminalStreams":1,"preTerminalBytes":226568,"replay":1306,"editBatch":27.7,"editLayouts":371,"archiveCheck":42.53},
+      {"projects404":1,"streamRequests":1,"openLayouts":8,"openScript":8.72,"openLayout":5.61,"firstListHTTP":133.4,"firstListTTFB":132.8,"firstHistoryHTTP":40.1,"firstHistoryTTFB":39.5,"openToRequest":12.9,"completeDirectory":336.17,"warmDirectory":19.05,"auth":0.71,"status":0.68,"warmHistory":1.23,"pagination":1.36,"steadyDirectory":0.93,"submitHistoryReads":4,"produce":58.43,"fcp":36,"list":323.1,"listDom":192.9,"openDom":59.6,"firstDom":289.7,"lastDom":289.7,"inputHandler":0.4,"open":186,"input":119.1,"sendFirst":290.7,"sendLast":290.8,"submitBytes":1870879,"submitHTTP":143.2,"preTerminalStreams":1,"preTerminalBytes":226568,"replay":1488.5,"editBatch":16,"editLayouts":371,"archiveCheck":45.23},
+      {"projects404":1,"streamRequests":1,"openLayouts":8,"openScript":5.1,"openLayout":4.36,"firstListHTTP":145.9,"firstListTTFB":145.4,"firstHistoryHTTP":56.6,"firstHistoryTTFB":56,"openToRequest":7.6,"completeDirectory":363.19,"warmDirectory":19,"auth":0.54,"status":0.64,"warmHistory":1.14,"pagination":1.21,"steadyDirectory":0.8,"submitHistoryReads":4,"produce":59.57,"fcp":40,"list":361,"listDom":209.1,"openDom":71.2,"firstDom":190.1,"lastDom":346.3,"inputHandler":0.6,"open":221.5,"input":190,"sendFirst":331.9,"sendLast":465.3,"submitBytes":1870879,"submitHTTP":136.9,"preTerminalStreams":1,"preTerminalBytes":226568,"replay":1244.3,"editBatch":28.1,"editLayouts":371,"archiveCheck":45.99},
+      {"projects404":1,"streamRequests":1,"openLayouts":8,"openScript":9.06,"openLayout":5.44,"firstListHTTP":134,"firstListTTFB":133.6,"firstHistoryHTTP":40.3,"firstHistoryTTFB":39.6,"openToRequest":13.1,"completeDirectory":298.18,"warmDirectory":18.23,"auth":0.53,"status":0.52,"warmHistory":1.11,"pagination":1.28,"steadyDirectory":0.82,"submitHistoryReads":4,"produce":56.37,"fcp":40,"list":344.2,"listDom":199.7,"openDom":105.2,"firstDom":184.7,"lastDom":300.5,"inputHandler":0.2,"open":292.7,"input":202,"sendFirst":301.9,"sendLast":372.8,"submitBytes":1870879,"submitHTTP":155.8,"preTerminalStreams":1,"preTerminalBytes":226568,"replay":1301,"editBatch":19.7,"editLayouts":371,"archiveCheck":45.34},
+      {"projects404":1,"streamRequests":1,"openLayouts":8,"openScript":11.68,"openLayout":7.13,"firstListHTTP":138.2,"firstListTTFB":137.9,"firstHistoryHTTP":52.2,"firstHistoryTTFB":51,"openToRequest":17.3,"completeDirectory":333.78,"warmDirectory":18.38,"auth":0.57,"status":0.51,"warmHistory":1.06,"pagination":1.24,"steadyDirectory":0.93,"submitHistoryReads":4,"produce":57.13,"fcp":40,"list":348.3,"listDom":200.4,"openDom":78,"firstDom":209.4,"lastDom":369.1,"inputHandler":0.7,"open":192.5,"input":191.5,"sendFirst":354.6,"sendLast":431.8,"submitBytes":1870879,"submitHTTP":155.2,"preTerminalStreams":1,"preTerminalBytes":226568,"replay":1314.8,"editBatch":28.4,"editLayouts":371,"archiveCheck":55.63},
+      {"projects404":1,"streamRequests":1,"openLayouts":8,"openScript":8.82,"openLayout":5.53,"firstListHTTP":133.3,"firstListTTFB":132.9,"firstHistoryHTTP":39.6,"firstHistoryTTFB":39.1,"openToRequest":13,"completeDirectory":337.64,"warmDirectory":18.08,"auth":0.58,"status":0.54,"warmHistory":1.16,"pagination":1.35,"steadyDirectory":0.91,"submitHistoryReads":4,"produce":58.23,"fcp":36,"list":245.6,"listDom":190.7,"openDom":106.8,"firstDom":204.9,"lastDom":336.8,"inputHandler":0.4,"open":294.1,"input":162.5,"sendFirst":312.2,"sendLast":512.2,"submitBytes":1870879,"submitHTTP":140.1,"preTerminalStreams":1,"preTerminalBytes":226568,"replay":1317.2,"editBatch":18.9,"editLayouts":371,"archiveCheck":44.72}
+    ],
+    "failed": [
+      {
+        "trial": 1,
+        "error": "page.waitForFunction: Timeout 6000ms exceeded."
+      }
+    ]
+  },
+  "local-after": {
+    "node": "v24.4.1",
+    "browser": "149.0.7827.55",
+    "latency": 0,
+    "linkRtt": 0,
+    "workload": {
+      "sessions": 300,
+      "turns": 1000,
+      "deltas": 2048,
+      "archives": 128
+    },
+    "medians": {
+      "projects404": 1,
+      "streamRequests": 1,
+      "openLayouts": 5,
+      "openScript": 9.42,
+      "openLayout": 5.32,
+      "firstListHTTP": 19.4,
+      "firstListTTFB": 19.2,
+      "firstHistoryHTTP": 35.6,
+      "firstHistoryTTFB": 34.7,
+      "openToRequest": 3.8,
+      "completeDirectory": 37.12,
+      "warmDirectory": 11.2,
+      "auth": 0.64,
+      "status": 0.58,
+      "warmHistory": 1.25,
+      "pagination": 1.3,
+      "steadyDirectory": 0.94,
+      "submitHistoryReads": 2,
+      "produce": 49.6,
+      "fcp": 36,
+      "list": 174.1,
+      "listDom": 70.6,
+      "openDom": 72.8,
+      "firstDom": 93.3,
+      "lastDom": 184.2,
+      "inputHandler": 0.4,
+      "open": 244.1,
+      "input": 158.6,
+      "sendFirst": 186,
+      "sendLast": 253.8,
+      "submitBytes": 1321,
+      "submitHTTP": 45.4,
+      "preTerminalStreams": 1,
+      "preTerminalBytes": 102568,
+      "replay": 3.7,
+      "editBatch": 7.1,
+      "editLayouts": 125,
+      "archiveCheck": 3.48
+    },
+    "samples": [
+      {"projects404":1,"streamRequests":1,"openLayouts":5,"openScript":11.45,"openLayout":6.16,"firstListHTTP":30.8,"firstListTTFB":30.3,"firstHistoryHTTP":55.5,"firstHistoryTTFB":54.1,"openToRequest":4.7,"completeDirectory":54.7,"warmDirectory":15.37,"auth":0.9,"status":0.78,"warmHistory":1.61,"pagination":1.67,"steadyDirectory":1.08,"submitHistoryReads":2,"produce":53.75,"fcp":40,"list":278.6,"listDom":84,"openDom":67.1,"firstDom":108.6,"lastDom":217.8,"inputHandler":0.2,"open":188.7,"input":194.6,"sendFirst":219.7,"sendLast":281.5,"submitBytes":1321,"submitHTTP":45.4,"preTerminalStreams":1,"preTerminalBytes":102568,"replay":3.5,"editBatch":7.1,"editLayouts":125,"archiveCheck":3.47},
+      {"projects404":1,"streamRequests":1,"openLayouts":5,"openScript":9.18,"openLayout":5.32,"firstListHTTP":20.9,"firstListTTFB":20.7,"firstHistoryHTTP":35.6,"firstHistoryTTFB":34.7,"openToRequest":3.8,"completeDirectory":40.44,"warmDirectory":11.04,"auth":0.85,"status":0.74,"warmHistory":1.37,"pagination":1.45,"steadyDirectory":1.06,"submitHistoryReads":2,"produce":49.6,"fcp":36,"list":174.1,"listDom":72.7,"openDom":46.6,"firstDom":93.3,"lastDom":183.2,"inputHandler":0.4,"open":145.7,"input":176.9,"sendFirst":185.1,"sendLast":253.8,"submitBytes":1321,"submitHTTP":47.8,"preTerminalStreams":1,"preTerminalBytes":102568,"replay":3.7,"editBatch":7.2,"editLayouts":125,"archiveCheck":3.61},
+      {"projects404":1,"streamRequests":1,"openLayouts":5,"openScript":9.42,"openLayout":5.04,"firstListHTTP":18.6,"firstListTTFB":18.2,"firstHistoryHTTP":31.2,"firstHistoryTTFB":30.4,"openToRequest":3.8,"completeDirectory":29.89,"warmDirectory":9.89,"auth":0.55,"status":0.56,"warmHistory":1.15,"pagination":1.28,"steadyDirectory":0.87,"submitHistoryReads":2,"produce":52.35,"fcp":36,"list":156.4,"listDom":68,"openDom":106.8,"firstDom":101.1,"lastDom":212.2,"inputHandler":0.4,"open":277.4,"input":109.8,"sendFirst":214.2,"sendLast":259.2,"submitBytes":1321,"submitHTTP":40.4,"preTerminalStreams":1,"preTerminalBytes":102568,"replay":3.6,"editBatch":7.1,"editLayouts":125,"archiveCheck":3.55},
+      {"projects404":1,"streamRequests":1,"openLayouts":5,"openScript":11.77,"openLayout":6.67,"firstListHTTP":19.2,"firstListTTFB":19,"firstHistoryHTTP":47.6,"firstHistoryTTFB":46.3,"openToRequest":4.9,"completeDirectory":37.59,"warmDirectory":12.79,"auth":0.64,"status":0.67,"warmHistory":1.31,"pagination":1.3,"steadyDirectory":0.94,"submitHistoryReads":2,"produce":46.58,"fcp":36,"list":173.6,"listDom":68.7,"openDom":91.4,"firstDom":62.6,"lastDom":126,"inputHandler":0.6,"open":244.6,"input":65.9,"sendFirst":128,"sendLast":190.4,"submitBytes":1321,"submitHTTP":46.1,"preTerminalStreams":1,"preTerminalBytes":102568,"replay":3.7,"editBatch":7,"editLayouts":125,"archiveCheck":5.95},
+      {"projects404":1,"streamRequests":1,"openLayouts":5,"openScript":9.01,"openLayout":5.03,"firstListHTTP":19.6,"firstListTTFB":19.5,"firstHistoryHTTP":32.1,"firstHistoryTTFB":31.4,"openToRequest":3.8,"completeDirectory":27.83,"warmDirectory":11.1,"auth":0.6,"status":0.58,"warmHistory":1.08,"pagination":1.15,"steadyDirectory":0.81,"submitHistoryReads":2,"produce":49.96,"fcp":36,"list":173.8,"listDom":75.4,"openDom":72.8,"firstDom":91.9,"lastDom":184.2,"inputHandler":0.4,"open":160.1,"input":196.7,"sendFirst":186,"sendLast":230.4,"submitBytes":1321,"submitHTTP":38,"preTerminalStreams":1,"preTerminalBytes":102568,"replay":3.6,"editBatch":7,"editLayouts":125,"archiveCheck":3.24},
+      {"projects404":1,"streamRequests":1,"openLayouts":5,"openScript":11.7,"openLayout":6.47,"firstListHTTP":17,"firstListTTFB":16.6,"firstHistoryHTTP":48.2,"firstHistoryTTFB":47,"openToRequest":4.8,"completeDirectory":28.71,"warmDirectory":11.2,"auth":0.62,"status":0.58,"warmHistory":1.11,"pagination":1.19,"steadyDirectory":0.87,"submitHistoryReads":2,"produce":46.77,"fcp":36,"list":264.6,"listDom":67,"openDom":60.4,"firstDom":73.6,"lastDom":165.9,"inputHandler":0.4,"open":244.1,"input":49.9,"sendFirst":168.2,"sendLast":231.9,"submitBytes":1321,"submitHTTP":37.4,"preTerminalStreams":1,"preTerminalBytes":102568,"replay":3.8,"editBatch":7.5,"editLayouts":125,"archiveCheck":3.48},
+      {"projects404":1,"streamRequests":1,"openLayouts":5,"openScript":9.23,"openLayout":5.16,"firstListHTTP":19.4,"firstListTTFB":19.2,"firstHistoryHTTP":32.6,"firstHistoryTTFB":31.7,"openToRequest":3.8,"completeDirectory":37.12,"warmDirectory":12.56,"auth":0.66,"status":0.56,"warmHistory":1.25,"pagination":1.4,"steadyDirectory":1.02,"submitHistoryReads":2,"produce":48.27,"fcp":36,"list":246.9,"listDom":70.6,"openDom":90.9,"firstDom":104.4,"lastDom":254.8,"inputHandler":0.5,"open":252,"input":158.6,"sendFirst":256.8,"sendLast":363.8,"submitBytes":1321,"submitHTTP":65.7,"preTerminalStreams":1,"preTerminalBytes":102568,"replay":4.1,"editBatch":7.8,"editLayouts":125,"archiveCheck":3.39}
+    ],
+    "failed": []
+  },
+  "link-before": {
+    "node": "v24.4.1",
+    "browser": "149.0.7827.55",
+    "latency": 0,
+    "linkRtt": 80,
+    "workload": {
+      "sessions": 300,
+      "turns": 1000,
+      "deltas": 2048,
+      "archives": 128
+    },
+    "medians": {
+      "projects404": 1,
+      "streamRequests": 1,
+      "openLayouts": 8,
+      "openScript": 8.69,
+      "openLayout": 5.29,
+      "firstListHTTP": 221.5,
+      "firstListTTFB": 219.8,
+      "firstHistoryHTTP": 136.1,
+      "firstHistoryTTFB": 131.7,
+      "openToRequest": 12.2,
+      "completeDirectory": 360.46,
+      "warmDirectory": 18.46,
+      "auth": 0.66,
+      "status": 0.65,
+      "warmHistory": 1.19,
+      "pagination": 1.27,
+      "steadyDirectory": 0.85,
+      "submitHistoryReads": 4,
+      "produce": 78.65,
+      "fcp": 236,
+      "list": 648.7,
+      "listDom": 611.7,
+      "openDom": 156.1,
+      "firstDom": 522.7,
+      "lastDom": 840.7,
+      "inputHandler": 0.5,
+      "open": 291.6,
+      "input": 121.3,
+      "sendFirst": 615.4,
+      "sendLast": 915.4,
+      "submitBytes": 1870879,
+      "submitHTTP": 350.1,
+      "preTerminalStreams": 1,
+      "preTerminalBytes": 226568,
+      "replay": 1282.2,
+      "editBatch": 27.1,
+      "editLayouts": 371,
+      "archiveCheck": 45.73
+    },
+    "samples": [
+      {"projects404":1,"streamRequests":1,"openLayouts":8,"openScript":8.48,"openLayout":5.29,"firstListHTTP":229,"firstListTTFB":227.5,"firstHistoryHTTP":132.9,"firstHistoryTTFB":128.4,"openToRequest":12.2,"completeDirectory":402.07,"warmDirectory":19.58,"auth":0.79,"status":0.75,"warmHistory":1.49,"pagination":1.38,"steadyDirectory":0.97,"submitHistoryReads":4,"produce":61.26,"fcp":232,"list":716.7,"listDom":616.4,"openDom":151.8,"firstDom":568.1,"lastDom":899.3,"inputHandler":0.5,"open":288.2,"input":158.5,"sendFirst":734.2,"sendLast":1014.7,"submitBytes":1870879,"submitHTTP":367.6,"preTerminalStreams":1,"preTerminalBytes":226568,"replay":1241.7,"editBatch":27.1,"editLayouts":371,"archiveCheck":45.73},
+      {"projects404":1,"streamRequests":1,"openLayouts":8,"openScript":8.99,"openLayout":4.94,"firstListHTTP":226.8,"firstListTTFB":225.4,"firstHistoryHTTP":138.7,"firstHistoryTTFB":134,"openToRequest":12.1,"completeDirectory":360.46,"warmDirectory":18.46,"auth":0.72,"status":0.53,"warmHistory":1.19,"pagination":1.23,"steadyDirectory":0.8,"submitHistoryReads":4,"produce":79.94,"fcp":288,"list":616.4,"listDom":611.7,"openDom":157.4,"firstDom":475.7,"lastDom":846.8,"inputHandler":0.5,"open":297,"input":103,"sendFirst":615.4,"sendLast":998.8,"submitBytes":1870879,"submitHTTP":345.1,"preTerminalStreams":1,"preTerminalBytes":226568,"replay":1282.2,"editBatch":27.3,"editLayouts":371,"archiveCheck":47.87},
+      {"projects404":1,"streamRequests":1,"openLayouts":8,"openScript":8.69,"openLayout":5.67,"firstListHTTP":217.9,"firstListTTFB":216.3,"firstHistoryHTTP":136.1,"firstHistoryTTFB":131.7,"openToRequest":12.9,"completeDirectory":330.04,"warmDirectory":13.89,"auth":0.55,"status":16.71,"warmHistory":1.12,"pagination":1.21,"steadyDirectory":1.29,"submitHistoryReads":4,"produce":76.05,"fcp":272,"list":648.7,"listDom":606.2,"openDom":156.1,"firstDom":489.2,"lastDom":840.7,"inputHandler":0.6,"open":247.3,"input":121.3,"sendFirst":569.2,"sendLast":852.4,"submitBytes":1870879,"submitHTTP":350.1,"preTerminalStreams":1,"preTerminalBytes":226568,"replay":1348,"editBatch":28,"editLayouts":371,"archiveCheck":46.22},
+      {"projects404":1,"streamRequests":1,"openLayouts":8,"openScript":4.32,"openLayout":3.45,"firstListHTTP":221.5,"firstListTTFB":219.8,"firstHistoryHTTP":130,"firstHistoryTTFB":126.6,"openToRequest":6.1,"completeDirectory":536.9,"warmDirectory":17.93,"auth":0.66,"status":0.58,"warmHistory":1.24,"pagination":1.3,"steadyDirectory":0.83,"submitHistoryReads":4,"produce":78.65,"fcp":236,"list":623.6,"listDom":618.8,"openDom":143.6,"firstDom":522.7,"lastDom":789.7,"inputHandler":0.6,"open":298.2,"input":129.8,"sendFirst":665.2,"sendLast":915.4,"submitBytes":1870879,"submitHTTP":353.4,"preTerminalStreams":1,"preTerminalBytes":226568,"replay":1102.8,"editBatch":19.5,"editLayouts":371,"archiveCheck":44.52},
+      {"projects404":1,"streamRequests":1,"openLayouts":8,"openScript":11.25,"openLayout":7.17,"firstListHTTP":210.7,"firstListTTFB":209.6,"firstHistoryHTTP":144.8,"firstHistoryTTFB":141.3,"openToRequest":17.4,"completeDirectory":349.25,"warmDirectory":18.52,"auth":0.52,"status":0.65,"warmHistory":1.08,"pagination":1.27,"steadyDirectory":0.85,"submitHistoryReads":4,"produce":80.34,"fcp":236,"list":660.3,"listDom":606.4,"openDom":168.4,"firstDom":538.1,"lastDom":830.2,"inputHandler":0.4,"open":291.6,"input":110.8,"sendFirst":598.7,"sendLast":915.4,"submitBytes":1870879,"submitHTTP":349,"preTerminalStreams":1,"preTerminalBytes":226568,"replay":1291.9,"editBatch":19.9,"editLayouts":371,"archiveCheck":45.3}
+    ],
+    "failed": []
+  },
+  "link-after": {
+    "node": "v24.4.1",
+    "browser": "149.0.7827.55",
+    "latency": 0,
+    "linkRtt": 80,
+    "workload": {
+      "sessions": 300,
+      "turns": 1000,
+      "deltas": 2048,
+      "archives": 128
+    },
+    "medians": {
+      "projects404": 1,
+      "streamRequests": 1,
+      "openLayouts": 5,
+      "openScript": 7.13,
+      "openLayout": 3.47,
+      "firstListHTTP": 97.9,
+      "firstListTTFB": 96.4,
+      "firstHistoryHTTP": 117.2,
+      "firstHistoryTTFB": 112.7,
+      "openToRequest": 3.4,
+      "completeDirectory": 32.03,
+      "warmDirectory": 12.09,
+      "auth": 0.77,
+      "status": 0.68,
+      "warmHistory": 1.28,
+      "pagination": 1.31,
+      "steadyDirectory": 0.97,
+      "submitHistoryReads": 2,
+      "produce": 34.17,
+      "fcp": 304,
+      "list": 580,
+      "listDom": 475.3,
+      "openDom": 126.6,
+      "firstDom": 249.3,
+      "lastDom": 392.2,
+      "inputHandler": 0.4,
+      "open": 216.4,
+      "input": 90.7,
+      "sendFirst": 396.8,
+      "sendLast": 477.6,
+      "submitBytes": 1321,
+      "submitHTTP": 146.1,
+      "preTerminalStreams": 1,
+      "preTerminalBytes": 102568,
+      "replay": 1.2,
+      "editBatch": 7.6,
+      "editLayouts": 125,
+      "archiveCheck": 3.67
+    },
+    "samples": [
+      {"projects404":1,"streamRequests":1,"openLayouts":5,"openScript":9.08,"openLayout":4.21,"firstListHTTP":101.4,"firstListTTFB":100.9,"firstHistoryHTTP":126,"firstHistoryTTFB":121.5,"openToRequest":4.1,"completeDirectory":44.54,"warmDirectory":11.79,"auth":0.94,"status":0.86,"warmHistory":1.59,"pagination":1.73,"steadyDirectory":1.17,"submitHistoryReads":2,"produce":44.36,"fcp":320,"list":683.5,"listDom":479,"openDom":136.8,"firstDom":254.9,"lastDom":392.2,"inputHandler":0.4,"open":220,"input":93,"sendFirst":396.8,"sendLast":487.9,"submitBytes":1321,"submitHTTP":146.1,"preTerminalStreams":1,"preTerminalBytes":102568,"replay":1.2,"editBatch":7.6,"editLayouts":125,"archiveCheck":3.93},
+      {"projects404":1,"streamRequests":1,"openLayouts":5,"openScript":4.53,"openLayout":3.31,"firstListHTTP":97.9,"firstListTTFB":96.4,"firstHistoryHTTP":117.2,"firstHistoryTTFB":113,"openToRequest":1.7,"completeDirectory":33.01,"warmDirectory":12.09,"auth":0.9,"status":0.68,"warmHistory":1.28,"pagination":1.39,"steadyDirectory":0.97,"submitHistoryReads":2,"produce":32.32,"fcp":348,"list":644.4,"listDom":465.1,"openDom":125.4,"firstDom":249.3,"lastDom":394.7,"inputHandler":0.6,"open":281.2,"input":90.7,"sendFirst":397.9,"sendLast":480.9,"submitBytes":1321,"submitHTTP":146.3,"preTerminalStreams":1,"preTerminalBytes":102568,"replay":1.4,"editBatch":7.6,"editLayouts":125,"archiveCheck":4.09},
+      {"projects404":1,"streamRequests":1,"openLayouts":5,"openScript":7.13,"openLayout":3.47,"firstListHTTP":100.8,"firstListTTFB":99.1,"firstHistoryHTTP":118.2,"firstHistoryTTFB":112.6,"openToRequest":3.4,"completeDirectory":32.03,"warmDirectory":13.13,"auth":0.77,"status":0.72,"warmHistory":1.3,"pagination":1.31,"steadyDirectory":1.03,"submitHistoryReads":2,"produce":29.88,"fcp":296,"list":571.6,"listDom":475.3,"openDom":128.4,"firstDom":271.1,"lastDom":413.9,"inputHandler":0.4,"open":178.4,"input":102.1,"sendFirst":431.6,"sendLast":476.5,"submitBytes":1321,"submitHTTP":159.6,"preTerminalStreams":1,"preTerminalBytes":102568,"replay":1.3,"editBatch":9.2,"editLayouts":125,"archiveCheck":3.67},
+      {"projects404":1,"streamRequests":1,"openLayouts":5,"openScript":8.63,"openLayout":4.6,"firstListHTTP":96.8,"firstListTTFB":95.3,"firstHistoryHTTP":116.4,"firstHistoryTTFB":111.9,"openToRequest":3.8,"completeDirectory":30.35,"warmDirectory":12.16,"auth":0.69,"status":0.6,"warmHistory":1.19,"pagination":1.25,"steadyDirectory":0.88,"submitHistoryReads":2,"produce":34.17,"fcp":304,"list":580,"listDom":472.6,"openDom":126.6,"firstDom":241.3,"lastDom":381.4,"inputHandler":0.3,"open":133.1,"input":53.1,"sendFirst":327.8,"sendLast":477.6,"submitBytes":1321,"submitHTTP":132.9,"preTerminalStreams":1,"preTerminalBytes":102568,"replay":0.9,"editBatch":7.7,"editLayouts":125,"archiveCheck":3.07},
+      {"projects404":1,"streamRequests":1,"openLayouts":5,"openScript":4.33,"openLayout":3.1,"firstListHTTP":97.5,"firstListTTFB":95.9,"firstHistoryHTTP":115.6,"firstHistoryTTFB":112.7,"openToRequest":1.5,"completeDirectory":29.32,"warmDirectory":10.99,"auth":0.67,"status":0.62,"warmHistory":1.12,"pagination":1.18,"steadyDirectory":0.83,"submitHistoryReads":2,"produce":40.91,"fcp":296,"list":577,"listDom":477,"openDom":123,"firstDom":242.3,"lastDom":375.9,"inputHandler":0.7,"open":216.4,"input":85.1,"sendFirst":257.7,"sendLast":469,"submitBytes":1321,"submitHTTP":132,"preTerminalStreams":1,"preTerminalBytes":102568,"replay":1.1,"editBatch":7.6,"editLayouts":125,"archiveCheck":3.23}
+    ],
+    "failed": []
+  },
+  "cdp-before": {
+    "node": "v24.4.1",
+    "browser": "149.0.7827.55",
+    "latency": 80,
+    "linkRtt": 0,
+    "workload": {
+      "sessions": 300,
+      "turns": 1000,
+      "deltas": 2048,
+      "archives": 128
+    },
+    "medians": {
+      "projects404": 1,
+      "streamRequests": 1,
+      "openLayouts": 8,
+      "openScript": 8.04,
+      "openLayout": 6.19,
+      "firstListHTTP": 143.6,
+      "firstListTTFB": 133.3,
+      "firstHistoryHTTP": 220.3,
+      "firstHistoryTTFB": 51.3,
+      "openToRequest": 10.9,
+      "completeDirectory": 343.72,
+      "warmDirectory": 18.4,
+      "auth": 0.55,
+      "status": 0.53,
+      "warmHistory": 1.14,
+      "pagination": 1.34,
+      "steadyDirectory": 0.85,
+      "submitHistoryReads": 4,
+      "produce": 66.86,
+      "fcp": 560,
+      "list": 865.3,
+      "listDom": 826.1,
+      "openDom": 253.1,
+      "firstDom": 566.2,
+      "lastDom": 801,
+      "inputHandler": 0.6,
+      "open": 360.3,
+      "input": 95.6,
+      "sendFirst": 715.2,
+      "sendLast": 872.2,
+      "submitBytes": 1870879,
+      "submitHTTP": 277.2,
+      "preTerminalStreams": 1,
+      "preTerminalBytes": 226568,
+      "replay": 1322.2,
+      "editBatch": 18.7,
+      "editLayouts": 371,
+      "archiveCheck": 46.36
+    },
+    "samples": [
+      {"projects404":1,"streamRequests":1,"openLayouts":8,"openScript":8.02,"openLayout":6.19,"firstListHTTP":156.7,"firstListTTFB":143.9,"firstHistoryHTTP":224.7,"firstHistoryTTFB":53,"openToRequest":10.9,"completeDirectory":373.29,"warmDirectory":17.17,"auth":0.85,"status":0.78,"warmHistory":1.58,"pagination":1.54,"steadyDirectory":1.06,"submitHistoryReads":4,"produce":87.43,"fcp":548,"list":910.4,"listDom":825.7,"openDom":254.9,"firstDom":638.7,"lastDom":801,"inputHandler":0.6,"open":344.2,"input":140,"sendFirst":782.5,"sendLast":865.1,"submitBytes":1870879,"submitHTTP":287.5,"preTerminalStreams":1,"preTerminalBytes":226568,"replay":1486,"editBatch":11.1,"editLayouts":371,"archiveCheck":44.01},
+      {"projects404":1,"streamRequests":1,"openLayouts":8,"openScript":8.04,"openLayout":5.87,"firstListHTTP":144.5,"firstListTTFB":134.2,"firstHistoryHTTP":210.2,"firstHistoryTTFB":48.8,"openToRequest":10.6,"completeDirectory":343.72,"warmDirectory":18.52,"auth":0.8,"status":0.59,"warmHistory":1.14,"pagination":1.4,"steadyDirectory":0.95,"submitHistoryReads":4,"produce":67.85,"fcp":564,"list":844.3,"listDom":835.4,"openDom":233.4,"firstDom":566.2,"lastDom":813.7,"inputHandler":0.5,"open":409.4,"input":73.8,"sendFirst":709.3,"sendLast":1007.6,"submitBytes":1870879,"submitHTTP":284.6,"preTerminalStreams":1,"preTerminalBytes":226568,"replay":1322.1,"editBatch":18.7,"editLayouts":371,"archiveCheck":45.55},
+      {"projects404":1,"streamRequests":1,"openLayouts":8,"openScript":11.53,"openLayout":8.26,"firstListHTTP":142.3,"firstListTTFB":132,"firstHistoryHTTP":188.4,"firstHistoryTTFB":51.8,"openToRequest":17,"completeDirectory":327.96,"warmDirectory":18.4,"auth":0.55,"status":0.51,"warmHistory":1.14,"pagination":1.34,"steadyDirectory":0.85,"submitHistoryReads":4,"produce":66.86,"fcp":500,"list":865.3,"listDom":753.1,"openDom":219,"firstDom":535.1,"lastDom":746.9,"inputHandler":0.7,"open":274,"input":95.6,"sendFirst":665.9,"sendLast":872.2,"submitBytes":1870879,"submitHTTP":266.5,"preTerminalStreams":1,"preTerminalBytes":226568,"replay":1322.2,"editBatch":12.9,"editLayouts":371,"archiveCheck":46.36},
+      {"projects404":1,"streamRequests":1,"openLayouts":8,"openScript":9.81,"openLayout":7.26,"firstListHTTP":143,"firstListTTFB":133.3,"firstHistoryHTTP":220.3,"firstHistoryTTFB":51.3,"openToRequest":13.2,"completeDirectory":315.89,"warmDirectory":18.48,"auth":0.52,"status":0.52,"warmHistory":1.06,"pagination":1.2,"steadyDirectory":0.77,"submitHistoryReads":4,"produce":66.82,"fcp":560,"list":975,"listDom":826.1,"openDom":253.1,"firstDom":565.6,"lastDom":729.4,"inputHandler":0.7,"open":360.3,"input":175.1,"sendFirst":715.2,"sendLast":815,"submitBytes":1870879,"submitHTTP":271.6,"preTerminalStreams":1,"preTerminalBytes":226568,"replay":1415.9,"editBatch":27.7,"editLayouts":371,"archiveCheck":50.46},
+      {"projects404":1,"streamRequests":1,"openLayouts":8,"openScript":5.25,"openLayout":4.94,"firstListHTTP":143.6,"firstListTTFB":133,"firstHistoryHTTP":244,"firstHistoryTTFB":39.8,"openToRequest":6.2,"completeDirectory":344.42,"warmDirectory":17.4,"auth":0.53,"status":0.53,"warmHistory":1.07,"pagination":1.13,"steadyDirectory":0.74,"submitHistoryReads":4,"produce":65.68,"fcp":568,"list":834.5,"listDom":829.1,"openDom":266.6,"firstDom":654.8,"lastDom":821.9,"inputHandler":0.6,"open":376.9,"input":69,"sendFirst":800,"sendLast":915.2,"submitBytes":1870879,"submitHTTP":277.2,"preTerminalStreams":1,"preTerminalBytes":226568,"replay":1138.9,"editBatch":28.4,"editLayouts":371,"archiveCheck":46.74}
+    ],
+    "failed": []
+  },
+  "cdp-after": {
+    "node": "v24.4.1",
+    "browser": "149.0.7827.55",
+    "latency": 80,
+    "linkRtt": 0,
+    "workload": {
+      "sessions": 300,
+      "turns": 1000,
+      "deltas": 2048,
+      "archives": 128
+    },
+    "medians": {
+      "projects404": 1,
+      "streamRequests": 1,
+      "openLayouts": 5,
+      "openScript": 9.35,
+      "openLayout": 5.66,
+      "firstListHTTP": 236.8,
+      "firstListTTFB": 21.8,
+      "firstHistoryHTTP": 227.1,
+      "firstHistoryTTFB": 40.8,
+      "openToRequest": 3.6,
+      "completeDirectory": 30.78,
+      "warmDirectory": 11.07,
+      "auth": 0.61,
+      "status": 0.61,
+      "warmHistory": 1.12,
+      "pagination": 1.28,
+      "steadyDirectory": 0.84,
+      "submitHistoryReads": 2,
+      "produce": 56.95,
+      "fcp": 572,
+      "list": 948.2,
+      "listDom": 941.5,
+      "openDom": 247.6,
+      "firstDom": 458.7,
+      "lastDom": 684.5,
+      "inputHandler": 0.4,
+      "open": 294.2,
+      "input": 89.4,
+      "sendFirst": 567.2,
+      "sendLast": 795.1,
+      "submitBytes": 1321,
+      "submitHTTP": 208.1,
+      "preTerminalStreams": 1,
+      "preTerminalBytes": 102568,
+      "replay": 1,
+      "editBatch": 8.5,
+      "editLayouts": 125,
+      "archiveCheck": 4.38
+    },
+    "samples": [
+      {"projects404":1,"streamRequests":1,"openLayouts":5,"openScript":10.17,"openLayout":5.27,"firstListHTTP":237.1,"firstListTTFB":22.9,"firstHistoryHTTP":227.1,"firstHistoryTTFB":43,"openToRequest":4,"completeDirectory":47.67,"warmDirectory":12.17,"auth":0.92,"status":0.82,"warmHistory":1.49,"pagination":1.75,"steadyDirectory":1.27,"submitHistoryReads":2,"produce":84.46,"fcp":440,"list":847.3,"listDom":789.8,"openDom":251.4,"firstDom":480,"lastDom":762.2,"inputHandler":0.5,"open":253.1,"input":89.4,"sendFirst":589.3,"sendLast":839.1,"submitBytes":1321,"submitHTTP":226.2,"preTerminalStreams":1,"preTerminalBytes":102568,"replay":0.9,"editBatch":7,"editLayouts":125,"archiveCheck":4.38},
+      {"projects404":1,"streamRequests":1,"openLayouts":5,"openScript":8.37,"openLayout":5.98,"firstListHTTP":235.7,"firstListTTFB":18.2,"firstHistoryHTTP":238.6,"firstHistoryTTFB":40.8,"openToRequest":3.3,"completeDirectory":40.23,"warmDirectory":11.07,"auth":0.86,"status":0.61,"warmHistory":1.29,"pagination":1.52,"steadyDirectory":1.17,"submitHistoryReads":2,"produce":48.96,"fcp":576,"list":948.2,"listDom":941.5,"openDom":260.4,"firstDom":458.7,"lastDom":693.8,"inputHandler":0.5,"open":312.8,"input":57,"sendFirst":569,"sendLast":795.1,"submitBytes":1321,"submitHTTP":212.5,"preTerminalStreams":1,"preTerminalBytes":102568,"replay":1,"editBatch":9.6,"editLayouts":125,"archiveCheck":3.95},
+      {"projects404":1,"streamRequests":1,"openLayouts":5,"openScript":11.99,"openLayout":6.23,"firstListHTTP":246,"firstListTTFB":21.8,"firstHistoryHTTP":196,"firstHistoryTTFB":45.8,"openToRequest":4.6,"completeDirectory":30.78,"warmDirectory":9.71,"auth":0.56,"status":0.65,"warmHistory":1.12,"pagination":1.28,"steadyDirectory":0.84,"submitHistoryReads":2,"produce":56.35,"fcp":572,"list":1048.9,"listDom":953.4,"openDom":212.3,"firstDom":370.6,"lastDom":562.7,"inputHandler":0.4,"open":328,"input":126.5,"sendFirst":548.1,"sendLast":647.9,"submitBytes":1321,"submitHTTP":132.5,"preTerminalStreams":1,"preTerminalBytes":102568,"replay":1.3,"editBatch":8.8,"editLayouts":125,"archiveCheck":6.51},
+      {"projects404":1,"streamRequests":1,"openLayouts":5,"openScript":8.67,"openLayout":5.36,"firstListHTTP":236.3,"firstListTTFB":24.2,"firstHistoryHTTP":188.1,"firstHistoryTTFB":29.9,"openToRequest":3.5,"completeDirectory":27.35,"warmDirectory":10.66,"auth":0.53,"status":0.52,"warmHistory":1.12,"pagination":1.24,"steadyDirectory":0.77,"submitHistoryReads":2,"produce":56.95,"fcp":592,"list":1064.7,"listDom":955.6,"openDom":205.4,"firstDom":406,"lastDom":600.3,"inputHandler":0.4,"open":206.2,"input":126.9,"sendFirst":492.2,"sendLast":665.3,"submitBytes":1321,"submitHTTP":157.4,"preTerminalStreams":1,"preTerminalBytes":102568,"replay":1,"editBatch":8.5,"editLayouts":125,"archiveCheck":4.34},
+      {"projects404":1,"streamRequests":1,"openLayouts":5,"openScript":9.35,"openLayout":5.66,"firstListHTTP":236.8,"firstListTTFB":17.4,"firstHistoryHTTP":231.8,"firstHistoryTTFB":32.3,"openToRequest":3.6,"completeDirectory":29.42,"warmDirectory":11.54,"auth":0.61,"status":0.56,"warmHistory":1.12,"pagination":1.26,"steadyDirectory":0.83,"submitHistoryReads":2,"produce":73.38,"fcp":552,"list":919.4,"listDom":897.4,"openDom":247.6,"firstDom":465.5,"lastDom":684.5,"inputHandler":0.3,"open":294.2,"input":71.5,"sendFirst":567.2,"sendLast":798.2,"submitBytes":1321,"submitHTTP":208.1,"preTerminalStreams":1,"preTerminalBytes":102568,"replay":0.9,"editBatch":7.3,"editLayouts":125,"archiveCheck":4.38}
+    ],
+    "failed": []
+  },
+  "baseline-native": {
+    "node": "v24.4.1",
+    "medians": {
+      "start": 258.27,
+      "list": 1.26,
+      "create": 15.76,
+      "read": 0.53
+    },
+    "samples": [
+      {"start":272.72,"list":1.26,"create":15.76,"read":0.77},
+      {"start":259.01,"list":1.42,"create":16.58,"read":0.53},
+      {"start":258.27,"list":1.6,"create":20.1,"read":0.66},
+      {"start":255.77,"list":0.92,"create":12.73,"read":0.4},
+      {"start":256.43,"list":1,"create":12.44,"read":0.33}
+    ]
+  },
+  "final-native": {
+    "node": "v24.4.1",
+    "medians": {
+      "start": 69.72,
+      "list": 0.54,
+      "create": 9.86,
+      "read": 0.45
+    },
+    "samples": [
+      {"start":79.95,"list":0.66,"create":9.62,"read":0.59},
+      {"start":150.74,"list":0.54,"create":8.53,"read":0.35},
+      {"start":67.96,"list":1.02,"create":111.74,"read":0.45},
+      {"start":69.72,"list":0.54,"create":9.86,"read":0.63},
+      {"start":69.05,"list":0.46,"create":9.96,"read":0.4}
+    ]
+  },
+  "baseline-projection": {
+    "node": "v24.4.1",
+    "samples": [
+      {"normal":1102.24,"saturated":385.52},
+      {"normal":1120.14,"saturated":390.56},
+      {"normal":1097.74,"saturated":401.1},
+      {"normal":1097.69,"saturated":394.7},
+      {"normal":1125.48,"saturated":385.86}
+    ],
+    "medians": {
+      "normal": 1102.24,
+      "saturated": 390.56
+    }
+  },
+  "final-projection": {
+    "node": "v24.4.1",
+    "samples": [
+      {"normal":32.01,"saturated":7.22},
+      {"normal":25.65,"saturated":6.32},
+      {"normal":17.68,"saturated":9.1},
+      {"normal":15.65,"saturated":6.92},
+      {"normal":15.97,"saturated":10.71}
+    ],
+    "medians": {
+      "normal": 17.68,
+      "saturated": 7.22
+    }
+  },
+  "stages": {
+    "before": {
+      "browser": "158.0.8127.108",
+      "latency": 0,
+      "metrics": {
+        "fcp": [88,124,136,160,164],
+        "list": [227.4,223.9,405.2,265.4,221.1],
+        "open": [170,70,257.4,163.8,154],
+        "input": [141.6,12.5,235.3,129.4,125.1],
+        "sendFirst": [349.7,347.7,442,296.3,265.6],
+        "sendLast": [464.3,347.7,442,316.7,265.6],
+        "replay": [1130.4,1425.7,1389,1347.3,1373.9],
+        "firstListHTTP": [158.1,156.7,128.8,136.9,150.3],
+        "completeDirectory": [579.87,316.27,222.91,368.94,319.34],
+        "submitHTTP": [144.4,132.7,140.1,127.9,129.7],
+        "archiveCheck": [56.12,56.88,55.35,55.53,63.6]
+      }
+    },
+    "before80": {
+      "browser": "158.0.8127.108",
+      "latency": 80,
+      "metrics": {
+        "fcp": [488,428,436],
+        "list": [779,601.2,790.7],
+        "open": [222.8,245.8,359],
+        "input": [44.1,70.7,191.2],
+        "sendFirst": [688.6,810.3,895.9],
+        "sendLast": [779.4,915.8,1167.7]
+      }
+    },
+    "sse": {
+      "browser": "158.0.8127.108",
+      "latency": 0,
+      "metrics": {
+        "replay": [20.2,16.6,16.7]
+      }
+    },
+    "directory": {
+      "browser": "158.0.8127.108",
+      "latency": 0,
+      "metrics": {
+        "firstListHTTP": [24.5,19.9,20.5],
+        "completeDirectory": [40.25,21.16,37.12]
+      }
+    },
+    "archive": {
+      "browser": "158.0.8127.108",
+      "latency": 0,
+      "metrics": {
+        "archiveCheck": [4.54,3.85,5.4]
+      }
+    },
+    "submitTrace": {
+      "browser": "158.0.8127.108",
+      "latency": 0,
+      "metrics": {
+        "submitHTTP": [80.8,80.2,65.9],
+        "submitHistoryReads": [2,2,2]
+      }
+    },
+    "receipt": {
+      "browser": "158.0.8127.108",
+      "latency": 0,
+      "metrics": {
+        "submitHTTP": [58.8,39.4,41.8,39.3,37.7],
+        "submitHistoryReads": [2,2,2,2,2]
+      }
+    },
+    "preBurst": {
+      "browser": "158.0.8127.108",
+      "latency": 80,
+      "metrics": {
+        "preTerminalBytes": [497545,497545,497545],
+        "sendLast": [1263.6,1412.9,1077.6]
+      }
+    },
+    "burst": {
+      "browser": "158.0.8127.108",
+      "latency": 80,
+      "metrics": {
+        "preTerminalBytes": [102568,102568,102568],
+        "sendLast": [765.1,748.7,698.7]
+      }
+    },
+    "preUi": {
+      "browser": "158.0.8127.108",
+      "latency": 0,
+      "metrics": {
+        "listDom": [92.2,75.8,67.9,78,71.9]
+      }
+    },
+    "boot": {
+      "browser": "158.0.8127.108",
+      "latency": 0,
+      "metrics": {
+        "listDom": [120.3,58.2,63.8,58.9,68.8]
+      }
+    },
+    "editspre": {
+      "browser": "158.0.8127.108",
+      "latency": 0,
+      "metrics": {
+        "editBatch": [11.2,10.3,10.6],
+        "editLayouts": [370,370,370]
+      }
+    },
+    "edits": {
+      "browser": "158.0.8127.108",
+      "latency": 0,
+      "metrics": {
+        "editBatch": [7.5,7.3,6.9],
+        "editLayouts": [125,125,125]
+      }
+    },
+    "openPre": {
+      "browser": "149.0.7827.55",
+      "latency": 0,
+      "metrics": {
+        "openToRequest": [16.3,9.8,12.8,13.3,18]
+      }
+    },
+    "openAfter": {
+      "browser": "149.0.7827.55",
+      "latency": 0,
+      "metrics": {
+        "openToRequest": [5.6,3.5,6.2,4.6,3.9]
+      }
+    }
+  },
+  "timelineColumns": [
+    "firstMs",
+    "repeatMs",
+    "checkpointCalls",
+    "firstRevision",
+    "repeatRevision",
+    "rows"
+  ],
+  "timeline-before": [
+    [23.51,15.84,4502,501,501,2000],
+    [17.29,17.03,4502,501,501,2000],
+    [17.41,15.9,4502,501,501,2000],
+    [16.01,15.46,4502,501,501,2000],
+    [15.89,15.09,4502,501,501,2000],
+    [15.8,14.91,4502,501,501,2000]
+  ],
+  "timeline-after": [
+    [13.62,13.07,4,501,501,2000],
+    [11.89,13.2,4,501,501,2000],
+    [12.64,12.08,4,501,501,2000],
+    [11.74,10.44,4,501,501,2000],
+    [9.9,11.72,4,501,501,2000],
+    [9.89,12.16,4,501,501,2000]
+  ],
+  "interleaved": {
+    "local-before": [
+      {"trial":1,"fcp":40,"listDom":201.5,"list":245,"firstListTTFB":139.5,"firstListHTTP":139.8,"openDom":102.6,"open":315.9,"input":126.1,"sendFirst":348.4,"sendLast":348.5,"listStart":50,"listBodyMs":0.2,"encodedListBytes":1104},
+      {
+        "trial": 2,
+        "error": "page.waitForFunction: Timeout 6000ms exceeded."
+      },
+      {"trial":3,"fcp":40,"listDom":213.6,"list":343.1,"firstListTTFB":149.1,"firstListHTTP":149.4,"openDom":123.6,"open":342.9,"input":190,"sendFirst":360.1,"sendLast":543.4,"listStart":52,"listBodyMs":0.2,"encodedListBytes":1071},
+      {"trial":4,"fcp":40,"listDom":208,"list":218.3,"firstListTTFB":144.6,"firstListHTTP":144.9,"openDom":121.6,"open":309,"input":228,"sendFirst":297.9,"sendLast":297.9,"listStart":49.3,"listBodyMs":0.2,"encodedListBytes":1136}
+    ],
+    "local-after": [
+      {"trial":1,"fcp":40,"listDom":82.1,"list":159.8,"firstListTTFB":26.6,"firstListHTTP":26.8,"openDom":66.1,"open":168.1,"input":231.1,"sendFirst":248.7,"sendLast":331.7,"listStart":42.7,"listBodyMs":0.2,"encodedListBytes":1087},
+      {"trial":2,"fcp":40,"listDom":78.3,"list":142.8,"firstListTTFB":24.9,"firstListHTTP":25.1,"openDom":51,"open":183.1,"input":174.8,"sendFirst":220.4,"sendLast":298.4,"listStart":41,"listBodyMs":0.1,"encodedListBytes":1086},
+      {"trial":3,"fcp":40,"listDom":83.2,"list":249.9,"firstListTTFB":27.7,"firstListHTTP":28,"openDom":121.7,"open":342,"input":217.3,"sendFirst":179.6,"sendLast":257.3,"listStart":42.4,"listBodyMs":0.2,"encodedListBytes":1079},
+      {"trial":4,"fcp":40,"listDom":82.7,"list":249.5,"firstListTTFB":26.3,"firstListHTTP":26.6,"openDom":127.9,"open":246.2,"input":208.8,"sendFirst":214.4,"sendLast":319.7,"listStart":43.2,"listBodyMs":0.2,"encodedListBytes":1136}
+    ],
+    "link-before": [
+      {"trial":1,"fcp":244,"listDom":626.8,"list":747.1,"firstListTTFB":223.1,"firstListHTTP":223.4,"openDom":144.9,"open":266.6,"input":192.5,"sendFirst":714.9,"sendLast":998.3,"listStart":390.3,"listBodyMs":0.2,"encodedListBytes":1144},
+      {"trial":2,"fcp":288,"listDom":622.8,"list":768.7,"firstListTTFB":233.4,"firstListHTTP":235,"openDom":173.8,"open":364.5,"input":106.2,"sendFirst":587.2,"sendLast":937.2,"listStart":375.4,"listBodyMs":1.6,"encodedListBytes":1139},
+      {"trial":3,"fcp":304,"listDom":652.1,"list":853.2,"firstListTTFB":256.9,"firstListHTTP":263.4,"openDom":176.5,"open":285.8,"input":172.7,"sendFirst":707,"sendLast":931.6,"listStart":375.7,"listBodyMs":6.4,"encodedListBytes":1133},
+      {"trial":4,"fcp":240,"listDom":623.9,"list":730,"firstListTTFB":224.4,"firstListHTTP":224.8,"openDom":162,"open":344.9,"input":175.6,"sendFirst":638.8,"sendLast":965.3,"listStart":386.1,"listBodyMs":0.2,"encodedListBytes":1134}
+    ],
+    "link-after": [
+      {"trial":1,"fcp":240,"listDom":493.9,"list":718.7,"firstListTTFB":102.7,"firstListHTTP":104.5,"openDom":140,"open":342.3,"input":225.2,"sendFirst":445.1,"sendLast":544.9,"listStart":373.7,"listBodyMs":1.7,"encodedListBytes":1138},
+      {"trial":2,"fcp":292,"listDom":481.9,"list":673.8,"firstListTTFB":98.8,"firstListHTTP":100.6,"openDom":141.1,"open":327,"input":44.9,"sendFirst":330.6,"sendLast":463.5,"listStart":369.3,"listBodyMs":1.6,"encodedListBytes":1143},
+      {"trial":3,"fcp":308,"listDom":480.7,"list":567.6,"firstListTTFB":102,"firstListHTTP":102.2,"openDom":150.9,"open":275.3,"input":119.3,"sendFirst":397.5,"sendLast":463.9,"listStart":366.3,"listBodyMs":0.2,"encodedListBytes":1127},
+      {"trial":4,"fcp":304,"listDom":496.4,"list":603.7,"firstListTTFB":108.9,"firstListHTTP":110.8,"openDom":152.5,"open":256.4,"input":142.6,"sendFirst":377.8,"sendLast":413,"listStart":368.8,"listBodyMs":1.7,"encodedListBytes":1132}
+    ],
+    "cdp-before": [
+      {"trial":1,"fcp":500,"listDom":790.1,"list":918.5,"firstListTTFB":158.9,"firstListHTTP":169.4,"openDom":264.3,"open":392.3,"input":196.8,"sendFirst":780.6,"sendLast":981.8,"listStart":608.8,"listBodyMs":10.4,"encodedListBytes":1124},
+      {"trial":2,"fcp":648,"listDom":822.5,"list":928.2,"firstListTTFB":147.1,"firstListHTTP":158,"openDom":264.3,"open":393.1,"input":183.4,"sendFirst":814.8,"sendLast":998,"listStart":651.8,"listBodyMs":10.7,"encodedListBytes":1127},
+      {"trial":3,"fcp":560,"listDom":827.3,"list":941,"firstListTTFB":143.2,"firstListHTTP":154,"openDom":213.6,"open":392.9,"input":221.4,"sendFirst":631.8,"sendLast":915,"listStart":660.4,"listBodyMs":10.6,"encodedListBytes":1131},
+      {"trial":4,"fcp":568,"listDom":850.8,"list":1001.3,"firstListTTFB":148.1,"firstListHTTP":159.1,"openDom":265.3,"open":342.8,"input":168.1,"sendFirst":760.2,"sendLast":976.6,"listStart":678.3,"listBodyMs":10.8,"encodedListBytes":1123}
+    ],
+    "cdp-after": [
+      {"trial":1,"fcp":604,"listDom":950.6,"list":1055.2,"firstListTTFB":21.8,"firstListHTTP":236.7,"openDom":256.8,"open":364.1,"input":190.6,"sendFirst":654.8,"sendLast":781.6,"listStart":691.4,"listBodyMs":214.6,"encodedListBytes":1122},
+      {"trial":2,"fcp":704,"listDom":925.3,"list":1101.3,"firstListTTFB":22.1,"firstListHTTP":237.7,"openDom":260.8,"open":388.7,"input":180.3,"sendFirst":595.9,"sendLast":879.1,"listStart":658.4,"listBodyMs":215.3,"encodedListBytes":1123},
+      {"trial":3,"fcp":700,"listDom":898.2,"list":909.2,"firstListTTFB":23.1,"firstListHTTP":219.1,"openDom":261.2,"open":393.3,"input":123,"sendFirst":599.2,"sendLast":691.6,"listStart":655.3,"listBodyMs":195.8,"encodedListBytes":1152},
+      {"trial":4,"fcp":580,"listDom":925.8,"list":932.8,"firstListTTFB":28.3,"firstListHTTP":224.8,"openDom":244.4,"open":377.7,"input":158.3,"sendFirst":641.2,"sendLast":803.4,"listStart":676.1,"listBodyMs":196.3,"encodedListBytes":1149}
+    ]
+  }
+}

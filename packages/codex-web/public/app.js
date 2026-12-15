@@ -367,7 +367,6 @@ const COMPOSER_UI = UI.createComposerRenderer({
   escapeHtml,
   canConfigureNewSessionDraft,
   configuredSessionModelStatus,
-  stopTurnBusyAttributes,
   renderSettingsFeedback: () => SESSION_SETTINGS.renderFeedback(),
   changeModel: changeComposerModel,
   changeReasoning: changeComposerReasoning,
@@ -763,7 +762,6 @@ function bootstrap() {
     return;
   }
   if (!state.token) {
-    render();
     setLoggedOut();
     return;
   }
@@ -774,7 +772,6 @@ function bootstrap() {
   state.statusTone = 'warn';
   restoreSessionsFromCacheForScope('all');
   restoreWorkspaceStateFromCache();
-  render();
   void restoreAuth();
   if (workspaceRestoredFromCache) {
     connectActiveTurnStream({ forceReconnect: true });
@@ -1297,7 +1294,9 @@ function syncFocusScope() {
     const returnTarget = focusReturnTarget;
     focusReturnTarget = null;
     requestAnimationFrame(() => {
-      (resolveFocusReturnTarget(returnTarget) || focusFallbackElement())?.focus?.();
+      const target = resolveFocusReturnTarget(returnTarget) || focusFallbackElement();
+      if (target?.id === 'settings-toggle' && document.activeElement?.id === 'prompt-input') return;
+      target?.focus?.();
     });
     return;
   }
@@ -2193,13 +2192,16 @@ function canConfigureNewSessionDraft() {
 }
 
 function renderChatHeaderActions({ readOnly }) {
-  const canOpenSettings = !readOnly;
-  if (!canOpenSettings) {
+  if (readOnly) {
     return '<div class="chat-nav-spacer" aria-hidden="true"></div>';
   }
+  const stop = hasDesktopPointer()
+    ? `<button class="ghost chat-stop-button" id="visible-stop-button" type="button"${state.pendingTurn && state.turnId ? '' : ' hidden'} aria-label="Stop"${stopTurnBusyAttributes()}>${UI.icon('stop', { className: 'button-icon' })}<span>Stop</span></button>`
+    : '';
   return `
           <div class="chat-header-actions">
-            ${canOpenSettings ? `<button class="ghost icon-button settings-toggle-button" type="button" id="settings-toggle" aria-label="Session menu" title="Session menu" aria-expanded="${String(state.settingsOpen)}">${renderMoreButtonIcon()}</button>` : ''}
+            ${stop}
+            <button class="ghost icon-button settings-toggle-button" type="button" id="settings-toggle" aria-label="Session menu" title="Session menu" aria-expanded="${String(state.settingsOpen)}">${renderMoreButtonIcon()}</button>
           </div>
   `;
 }
@@ -2750,19 +2752,21 @@ function renderPathChoices() {
 }
 
 function renderSettingsDrawer() {
+  const mobile = !hasDesktopPointer();
   return `
     <div class="settings-drawer" role="dialog" aria-modal="true" aria-label="Session settings" data-focus-scope="session-settings">
       <div class="settings-drawer-header">
         <span class="settings-drawer-title">Current session</span>
         ${UI.closeButton('settings-drawer-close', { label: 'Close session menu' })}
       </div>
+      ${mobile ? renderStopTurnSettingsControl() : ''}
       ${!isDesktopLayout() ? `<div class="session-context">
         <strong data-i18n-skip>${escapeHtml(sessionDisplayTitle(state.currentSession))}</strong>
         <div data-i18n-skip>${escapeHtml(projectNameForSession(state.currentSession, state.cwd))}</div>
         ${renderGoalStatus(true)}${renderRuntimeFeedback(false)}
       </div>` : ''}
       <div id="session-settings-feedback">${SESSION_SETTINGS.renderFeedback()}</div>
-      ${renderStopTurnSettingsControl()}
+      ${mobile ? '' : renderStopTurnSettingsControl()}
       ${renderSessionActionsSettingsSection()}
       <div class="settings-drawer-section">
         <div class="settings-drawer-section-title">Model and reasoning</div>
@@ -4314,7 +4318,8 @@ function bindGlobalEvents() {
 
   const composerExpandButton = document.querySelector('#composer-expand-button');
   if (composerExpandButton) {
-    listenRendered(composerExpandButton, 'pointerdown', COMPOSER_UI.preservePromptFocus);
+    // Cancelling touch pointerdown also suppresses the subsequent click in WebKit.
+    listenRendered(composerExpandButton, 'mousedown', COMPOSER_UI.preservePromptFocus);
     listenRendered(composerExpandButton, 'click', toggleComposerExpanded);
   }
 
@@ -4475,6 +4480,7 @@ function measureComposerOffset(force = false) {
 function toggleSettingsDrawer() {
   const opening = !state.settingsOpen;
   if (opening) {
+    state.composerExpanded = false;
     rememberFocusReturn(document.activeElement);
   } else {
     requestFocusRestore();
@@ -4780,7 +4786,19 @@ function syncComposerStatusDisplay() {
   const running = Boolean(state.pendingTurn && state.turnId);
   const hasDraft = Boolean(state.prompt.trim());
   const stop = document.querySelector('#visible-stop-button');
-  if (stop) stop.hidden = !running;
+  if (stop && stop.hidden === running) {
+    if (!running && document.activeElement === stop) document.querySelector('#settings-toggle')?.focus({ preventScroll: true });
+    stop.hidden = !running;
+  }
+  if (state.settingsOpen) {
+    const row = document.querySelector('.settings-stop-row');
+    if (row && row.dataset.sessionState !== (running ? 'running' : 'idle')) {
+      const focused = document.activeElement?.id === 'stop-button';
+      reconcileWorkspaceNode(row, htmlToElement(localizeFragment(renderStopTurnSettingsControl())));
+      if (running) listenRendered(row.querySelector('#stop-button'), 'click', onStopTurn);
+      if (focused) document.querySelector('#settings-drawer-close')?.focus({ preventScroll: true });
+    }
+  }
   const form = document.querySelector('#composer-form');
   form?.setAttribute?.('data-running', String(running));
   form?.setAttribute?.('data-has-draft', String(hasDraft));
@@ -5154,6 +5172,10 @@ function autoGrowPromptInput(textarea) {
   }
   if (state.composerExpanded) {
     textarea.style.height = '';
+    return;
+  }
+  if ('fieldSizing' in textarea.style && window.getComputedStyle(textarea).fieldSizing === 'content') {
+    if (textarea.style.height) textarea.style.height = '';
     return;
   }
   textarea.style.height = 'auto';
@@ -5726,17 +5748,6 @@ async function selectSession(sessionId) {
   state.statusTone = useFreshDetailCache ? 'success' : 'warn';
   setTimelineOpenPositionForSession(nextSession);
   persistWorkspaceState({ view: 'chat', sessionId: nextSession.id });
-  render();
-  scrollTimelineToOpenPositionForSession(nextSession);
-  if (useFreshDetailCache && restoredRuntimeStatus.activeTurnId && state.turnId) {
-    restoreTurnEventCursor(nextSession.id, state.turnId);
-    connectActiveTurnStream({ forceReconnect: true });
-  }
-  if (useFreshDetailCache) {
-    state.sessionHistoryPending = false; state.sessionStatusPending = false;
-    render();
-    return;
-  }
   let requestTimelineRevision = timelineRevision;
   const requestTimelineGeneration = state.currentSession?.timelineCheckpoint?.generation;
   let historyApplied = false;
@@ -5820,8 +5831,26 @@ async function selectSession(sessionId) {
       nextTimelineRestoreSnapshot = null;
     }
   };
+  // Start both shared reads before layout. Progress callbacks run after
+  // this synchronous render of the cached view.
+  const opening = useFreshDetailCache ? null
+    : loadSessionOpenData(nextSession, { signal: controller.signal, onProgress: applyProgress });
   try {
-    await loadSessionOpenData(nextSession, { signal: controller.signal, onProgress: applyProgress });
+    if (!opening) state.sessionHistoryPending = state.sessionStatusPending = false;
+    render();
+    scrollTimelineToOpenPositionForSession(nextSession);
+    if (!opening && restoredRuntimeStatus.activeTurnId && state.turnId) {
+      restoreTurnEventCursor(nextSession.id, state.turnId);
+      connectActiveTurnStream({ forceReconnect: true });
+    }
+  } catch (error) {
+    controller.abort();
+    navigation.finish();
+    void opening?.catch(() => {});
+    throw error;
+  }
+  try {
+    await opening;
   } catch (error) {
     if (!isCurrent()) return;
     if (handleMissingSession(error, '', sessionId, { accessDenied: error?.status === 403 })) return;
@@ -7310,6 +7339,7 @@ function presentTurnEventForCurrentAudience(event) {
             ? { text: String(event.text || '') }
             : {}),
           delta: String(event.delta || ''),
+          deltaBaseVersion: event.deltaBaseVersion,
           phase: 'final_answer',
         }
         : null;
@@ -7725,7 +7755,8 @@ function upsertAssistantProjection(event, { final = false } = {}) {
     && current.timeline.generation === event.timeline.generation && current.timeline.version >= event.timeline.version) return current;
   if (!final && event.timeline && typeof event.text !== 'string'
     && (!current?.timeline || current.timeline.generation !== event.timeline.generation
-      || event.timeline.version > current.timeline.version + 1)) {
+      || current.timeline.id !== event.timeline.id
+      || (event.deltaBaseVersion ?? event.timeline.version - 1) !== current.timeline.version)) {
     event.timelineRecoveryRequired = true;
     state.timelineProjectionComplete = false;
     state.lastTurnEventSequence = null;

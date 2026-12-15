@@ -17,7 +17,10 @@ export interface CodexWebSessionSettingsStore {
   delete(sessionId: string): void | Promise<void>;
 }
 
+type OrderUpdate = (current: CodexWebStoredSessionSettings | null) => CodexWebStoredSessionSettings;
+
 export class FileSessionSettingsStore implements CodexWebSessionSettingsStore {
+  private bootstrap: { updates: Map<string, OrderUpdate>; done: Promise<Map<string, unknown>> } | null = null;
   private mutationTail: Promise<unknown> | null = null;
   async dispose(): Promise<void> {
     await this.mutationTail?.catch(() => {});
@@ -27,6 +30,7 @@ export class FileSessionSettingsStore implements CodexWebSessionSettingsStore {
   // time out large metadata bootstraps. Only the queue head acquires that lock;
   // the partition store still serializes independent processes/instances.
   private serializeMutation<T>(mutate: () => Promise<T>): Promise<T> {
+    this.bootstrap = null;
     const pending = (this.mutationTail ?? Promise.resolve()).catch(() => {}).then(mutate);
     this.mutationTail = pending;
     void pending.finally(() => {
@@ -54,14 +58,31 @@ export class FileSessionSettingsStore implements CodexWebSessionSettingsStore {
   }
   async updateListOrder(sessionId: string, settings: CodexWebStoredSessionSettings, at: number, initializeOnly: boolean): Promise<CodexWebStoredSessionSettings> {
     let result = settings;
-    await this.serializeMutation(() => this.store.mutate(sessionId, (current) => {
+    const update: OrderUpdate = current => {
       const previous = current?.listOrderAt;
       result = {
         ...(current ?? settings),
         listOrderAt: initializeOnly && previous != null ? previous : Math.max(previous ?? 0, at),
       };
       return result;
-    }));
+    };
+    if (!initializeOnly) {
+      await this.serializeMutation(() => this.store.mutate(sessionId, update));
+    } else {
+      // Coalesce only adjacent, distinct initializations. A settings edit, an
+      // accepted instruction or another write for the same id is a barrier.
+      if (!this.bootstrap || this.bootstrap.updates.size >= 100 || this.bootstrap.updates.has(sessionId)) {
+        const updates = new Map<string, OrderUpdate>();
+        const done = this.serializeMutation(async () => {
+          if (this.bootstrap?.updates === updates) this.bootstrap = null;
+          return this.store.mutateMany(updates);
+        });
+        this.bootstrap = { updates, done };
+      }
+      this.bootstrap.updates.set(sessionId, update);
+      const failures = await this.bootstrap.done;
+      if (failures.has(sessionId)) throw failures.get(sessionId);
+    }
     return result;
   }
   async delete(sessionId: string): Promise<void> { await this.serializeMutation(() => this.store.mutate(sessionId, () => null)); }

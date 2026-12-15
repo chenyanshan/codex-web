@@ -2523,6 +2523,10 @@ button:disabled {
   background: transparent;
 }
 
+.composer:not(.is-centered) .message-editor-shell:not(.is-expanded) textarea {
+  field-sizing: content;
+}
+
 .composer-action-buttons {
   display: flex;
   align-items: center;
@@ -3989,7 +3993,7 @@ pre.command {
   overflow-wrap: anywhere;
 }
 
-:root[data-session-layout="console"] .composer.is-expanded {
+:root[data-session-layout="console"] .composer.is-expanded.is-centered {
   min-height: min(84dvh, 640px);
 }
 
@@ -4300,11 +4304,13 @@ pre.command {
 .session-context strong { color: var(--text); }
 .session-context summary { min-height: 44px; padding-block: 12px; cursor: pointer; }
 .session-context .goal-objective { display: block; }
-.chat-stop-button { width: 38px; min-width: 38px; height: 38px; padding: 0; border: 0; background: transparent; color: var(--muted); display: grid; place-items: center; }
-.chat-stop-button .button-icon { width: 18px; height: 18px; }
-.chat-stop-button rect { fill: currentColor; stroke: none; }
-.chat-stop-button:hover { color: var(--text); background: var(--panel-2); }
-@media (pointer: coarse) { .chat-stop-button { width: 44px; min-width: 44px; height: 44px; } }
+.chat-stop-button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex-shrink: 0;
+  min-height: 38px; padding: 0 10px; border: 1px solid color-mix(in srgb, var(--danger) 20%, transparent);
+  border-radius: 22px; color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, var(--panel)); font-size: 12px;
+}
+.chat-stop-button[hidden] { display: none; }
+.chat-stop-button .button-icon { width: 12px; height: 12px; fill: currentColor; }
 @media (max-width: 979px), (pointer: coarse) {
   .composer.is-expanded, .message-editor-shell.is-expanded, .message-editor-shell.is-expanded textarea { min-height: min(76dvh, 560px); }
   .chat-header-actions { gap: 2px; }
@@ -4340,13 +4346,6 @@ pre.command {
 .composer.is-expanded .compact-composer-row.is-mobile { display: block; padding: 0; }
 .composer .compact-composer-row.is-mobile > .composer-leading-controls { display: grid; grid-auto-rows: 44px; align-self: end; gap: 2px; }
 .composer .compact-composer-row.is-mobile > .composer-trailing-controls { display: flex; align-items: center; align-self: end; gap: 4px; }
-.composer .compact-composer-row.is-mobile .composer-stop-button {
-  width: 44px; min-width: 44px; height: 44px; min-height: 44px; padding: 0; border-radius: 50%;
-}
-.composer .compact-composer-row.is-mobile .composer-stop-button > span {
-  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
-}
-.composer[data-running="true"][data-has-draft="false"] .compact-composer-row.is-mobile .compact-send { display: none; }
 .composer .composer-toolbar { gap: 6px; padding: 6px 8px 8px; }
 .composer .composer-leading-controls { min-width: 0; flex: 1 1 auto; }
 .composer .composer-trailing-controls { gap: 5px; }
@@ -4389,14 +4388,8 @@ pre.command {
   box-shadow: 0 4px 12px color-mix(in srgb, var(--overlay) 12%, transparent);
 }
 .composer .compact-send { background: var(--accent); color: var(--on-accent); box-shadow: inset 0 1px 0 #ffffff40, 0 4px 12px color-mix(in srgb, var(--accent) 25%, transparent); }
+.composer[data-has-draft="false"] .is-mobile .compact-send,
 .composer .compact-send.is-empty { opacity: .55; box-shadow: none; }
-.composer-stop-button {
-  display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex-shrink: 0;
-  min-height: 38px; padding: 0 10px; border: 1px solid color-mix(in srgb, var(--danger) 20%, transparent);
-  border-radius: 22px; color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, var(--panel)); font-size: 12px;
-}
-.composer-stop-button[hidden] { display: none; }
-.composer-stop-button .button-icon { width: 12px; height: 12px; fill: currentColor; }
 .compact-refresh.is-spinning .button-icon { animation: composer-refresh-spin .55s ease-out; }
 @keyframes composer-refresh-spin { to { transform: rotate(360deg); } }
 .composer-status:not(.console-composer-status) {
@@ -4414,11 +4407,32 @@ pre.command {
 .settings-drawer { border: 1px solid color-mix(in srgb, var(--border) 75%, transparent); background: color-mix(in srgb, var(--panel) 92%, transparent); border-radius: 22px; padding: 16px; gap: 14px; }
 @media (hover: none), (pointer: coarse) {
   .composer .attach-button, .composer .compact-refresh, .composer .compact-send { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
-  .composer-model-pill, .composer-stop-button { min-height: 44px; }
+  .composer-model-pill { min-height: 44px; }
   .composer .compact-composer-row.is-mobile .composer-trailing-controls.has-new-session-settings { display: grid; grid-auto-rows: 44px; gap: 2px; }
   .composer-status:not(.console-composer-status) { margin-bottom: 4px; padding: 0 12px; }
-  .composer-status:not(.console-composer-status) .composer-status-action { min-height: 32px; padding: 4px 0; }
+  .composer-status:not(.console-composer-status) .composer-status-action { min-height: 44px; padding: 4px 0; }
 }
 @media (prefers-reduced-motion: reduce) { .compact-refresh.is-spinning .button-icon { animation: none; } }
 
-.composer.is-expanded .composer-leading-controls { position: static; }
+.composer.is-expanded.is-centered .composer-leading-controls { position: static; }
+@media (hover: none), (pointer: coarse) {
+  .settings-drawer { scrollbar-width: thin; }
+  /* Leave room for the session menu and the 44px jump button above the draft. */
+  .composer-wrap.is-expanded:not(.is-centered) { padding-top: 0; }
+  :root .composer-wrap.is-expanded .composer-status { display: none; }
+  .composer.is-expanded:not(.is-centered) {
+    display: flex; flex-direction: column; min-height: 0;
+    height: min(76dvh, 560px, calc(100dvh - var(--chat-header-height, 80px) - env(safe-area-inset-bottom, 0px) - 76px));
+  }
+  .composer.is-expanded:not(.is-centered) .is-mobile { position: relative; flex: 1; min-height: 0; }
+  .composer.is-expanded:not(.is-centered) .message-editor-shell { height: 100%; min-height: 0; padding-top: 52px; }
+  .composer.is-expanded:not(.is-centered) textarea { min-height: 0; max-height: none; padding: 2px 60px 12px 12px; }
+  .composer.is-expanded:not(.is-centered) .compact-send { position: absolute; right: 8px; bottom: 8px; }
+}
+@media (max-height: 500px) and (pointer: coarse) {
+  .settings-drawer {
+    position: fixed; inset: calc(var(--chat-header-height, 80px) + 8px) 8px auto; z-index: 1;
+    inset-inline: max(8px, env(safe-area-inset-left, 0px)) max(8px, env(safe-area-inset-right, 0px));
+    max-height: calc(100dvh - var(--chat-header-height, 80px) - env(safe-area-inset-bottom, 0px) - 16px);
+  }
+}

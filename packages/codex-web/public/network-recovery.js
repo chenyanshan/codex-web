@@ -38,15 +38,32 @@
     const checkpoint = () => {
       if (++work < 32 && Date.now() - started < 8) return null;
       work = 0;
+      // A chain of nested timers is clamped even when the main thread is idle.
+      // Post one real task at a time, retaining the same time and work limits.
+      const resume = () => { started = Date.now(); };
+      if (globalScope.scheduler?.postTask) {
+        return globalScope.scheduler.postTask(resume, signal ? { signal } : {}).catch(error => {
+          if (!signal?.aborted) throw error;
+        });
+      }
       return new Promise(resolve => {
         const cancellable = signal?.aborted ? null : signal;
+        const channel = globalScope.MessageChannel && new globalScope.MessageChannel();
+        let timer;
         const done = () => {
-          clearTimeout(timer);
+          if (channel) {
+            channel.port1.onmessage = null;
+            channel.port1.close();
+            channel.port2.close();
+          } else clearTimeout(timer);
           cancellable?.removeEventListener('abort', done);
-          started = Date.now();
+          resume();
           resolve();
         };
-        const timer = setTimeout(done, 0);
+        if (channel) {
+          channel.port1.onmessage = done;
+          channel.port2.postMessage(0);
+        } else timer = setTimeout(done, 0);
         cancellable?.addEventListener('abort', done, { once: true });
       });
     };
@@ -398,7 +415,6 @@
       const { signal } = attempt.controller;
       const authError = error => { if (current() && error?.status === 401) handleApiError(error, { auth: true }); };
       if (!state.pendingTurn) { state.status = 'Restoring session'; state.statusTone = 'warn'; }
-      render();
       const requests = Object.fromEntries(['auth/me', 'settings', 'models', 'projects'].map((path) => {
         const request = apiFetch(`/api/${path}`, { signal }); void request.catch(() => {}); return [path, request];
       }));
@@ -431,6 +447,9 @@
       // Read the list alongside the identity check. The list controller owns its
       // request and waits for confirmation before applying results or errors.
       const list = refreshSessionsList({ renderAfter: true, scope: currentSessionScope(), confirmation }).catch(authError);
+      // Publish the cached workspace and list loading state in one synchronous
+      // render, with the network requests already in flight.
+      render();
       if (!await confirmation || !current()) return false;
       try {
         void requests.settings.then((payload) => { if (current()) applyGlobalSettingsPayload(payload); }).catch(authError);

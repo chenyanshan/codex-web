@@ -221,3 +221,62 @@ test('large chunked SSE frame scans linear text instead of flattening the entire
   );
   assert.equal(stream.body.locked, false);
 });
+
+test('ready SSE frames use cancellable posted tasks without nesting timers', async () => {
+  const controller = new AbortController();
+  const stream = source([encoder.encode('data: x\n\n'.repeat(256))]);
+  let frames = 0, posts = 0;
+  const consume = await consumer({
+    scheduler: { postTask(callback: () => void, { signal }: { signal: AbortSignal }) {
+      assert.equal(signal, controller.signal);
+      posts++;
+      return new Promise<void>((resolve, reject) => {
+        if (posts === 2) {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          setImmediate(() => controller.abort());
+        } else setImmediate(() => { callback(); resolve(); });
+      });
+    } },
+    setTimeout: () => assert.fail('a posted task should not also nest a timer'),
+  });
+  await consume(stream.body, () => { frames++; }, { signal: controller.signal });
+  assert.equal(posts, 2);
+  assert.ok(frames > 0 && frames <= 64);
+  assert.equal(stream.body.locked, false);
+});
+
+test('posted tasks preserve every frame across consecutive ready chunks', async () => {
+  let posts = 0;
+  const consume = await consumer({ scheduler: { postTask: (task: () => void) => new Promise<void>(resolve => {
+    posts++;
+    setImmediate(() => { task(); resolve(); });
+  }) } });
+  const messages = Array.from({ length: 160 }, (_, index) => 'data: ' + index);
+  const stream = source(messages.map(text => encoder.encode(text + '\n\n')));
+  const actual: string[] = [];
+  await consume(stream.body, (frame: string) => { actual.push(frame); });
+  assert.ok(posts >= 5);
+  assert.deepEqual(actual, messages);
+});
+
+test('message channel fallback closes both ports on success and abort', async () => {
+  for (const abort of [false, true]) {
+    const controller = new AbortController();
+    let opened = 0, closed = 0, frames = 0;
+    class Channel {
+      port1 = { onmessage: null as (() => void) | null, close() { closed++; } };
+      port2 = { close() { closed++; }, postMessage: () => {
+        opened++;
+        setImmediate(() => abort ? controller.abort() : this.port1.onmessage?.());
+      } };
+    }
+    const consume = await consumer({ MessageChannel: Channel });
+    const stream = source([encoder.encode('data: x\n\n'.repeat(128))]);
+    await consume(stream.body, () => { frames++; }, { signal: controller.signal });
+    assert.ok(opened > 0);
+    assert.equal(closed, 2 * opened);
+    if (abort) assert.ok(frames > 0 && frames <= 32);
+    else assert.equal(frames, 128);
+    assert.equal(stream.body.locked, false);
+  }
+});

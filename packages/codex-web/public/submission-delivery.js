@@ -106,7 +106,8 @@
         }
         const payload = await request(checking ? `/api/session-submissions/${encodeURIComponent(id)}`
           : entry.sessionId ? `/api/sessions/${encodeURIComponent(entry.sessionId)}/turns` : '/api/session-submissions',
-        { method: checking ? 'GET' : 'POST', ...(checking ? {} : { body: requestBody(sending) }), signal: controller.signal, timeoutMs });
+        { method: checking ? 'GET' : 'POST', ...(checking ? {} : { body: requestBody(sending),
+          ...(entry.sessionId ? { headers: { 'X-Codex-Session-Response': 'summary' } } : {}) }), signal: controller.signal, timeoutMs });
         if (owner !== generation()) { reset(sending); return null; }
         if (!get(id)) return null;
         if (checking && !payload?.submission) throw invalidAcknowledgement('Server response did not acknowledge the saved message.');

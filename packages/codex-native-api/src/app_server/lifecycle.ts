@@ -119,6 +119,9 @@ export async function connectWebSocket(this: CodexAppClient): Promise<void> {
     const generation = this.lifecycleGeneration;
     const url = `ws://127.0.0.1:${this.port}`;
     const started = Date.now();
+    // The owned process normally starts listening within tens of milliseconds.
+    // Probe only the socket here. No RPC has been issued yet.
+    let retryDelay = 20;
     while (Date.now() - started < APP_SERVER_CONNECT_TIMEOUT_MS) {
       if (generation !== this.lifecycleGeneration) throw new AppServerObservationInterruptedError('Codex app-server connection cancelled');
       if (this.childStartError) {
@@ -171,7 +174,8 @@ export async function connectWebSocket(this: CodexAppClient): Promise<void> {
         });
         return;
       } catch {
-        await sleep(250);
+        await sleep(retryDelay);
+        retryDelay = Math.min(250, retryDelay * 2);
       }
     }
     if (this.childStartError) {

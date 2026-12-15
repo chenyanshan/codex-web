@@ -59,48 +59,86 @@ export class SessionPartitionStore<T> {
     await this.initialize();
     const manifest = await this.manifest();
     const entries: Array<[string, T]> = [];
-    for (const [id, entry] of Object.entries(manifest.sessions)) {
-      try { entries.push([id, await this.readEntry(entry, id)]); } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        const current = await this.get(id);
-        if (current !== null) entries.push([id, current]);
-      }
+    const records = Object.entries(manifest.sessions);
+    for (let index = 0; index < records.length; index += 8) {
+      const page = await Promise.all(records.slice(index, index + 8).map(async ([id, entry]) => {
+        try { return await this.readEntry(entry, id); } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          return this.get(id);
+        }
+      }));
+      page.forEach((value, offset) => {
+        if (value !== null) entries.push([records[index + offset]![0], value]);
+      });
     }
     return entries;
   }
 
   async mutate(id: string, update: (current: T | null) => T | null): Promise<void> {
+    const failures = await this.mutateMany(new Map([[id, update]]));
+    if (failures.has(id)) throw failures.get(id);
+  }
+
+  /** Stage independent shards under one lock. Per-shard failures leave the
+   * previous record untouched. Manifest errors reject the entire batch. */
+  async mutateMany(updates: ReadonlyMap<string, (current: T | null) => T | null>): Promise<Map<string, unknown>> {
     await this.initialize();
-    await withFileLock(`${this.legacyPath}.lock`, async () => {
+    return withFileLock(`${this.legacyPath}.lock`, async () => {
       const manifest = structuredClone(await this.manifest());
-      const old = manifest.sessions[id];
-      let value = update(old ? await this.readEntry(old, id) : null);
+      const failures = new Map<string, unknown>();
       const retired: string[] = [];
-      if (old) retired.push(old.file);
-      delete manifest.sessions[id];
-      if (value !== null) {
-        value = this.normalize(value, id);
-        if (this.compact) value = this.compact(value, this.maxBytes);
-        const body = JSON.stringify(value);
-        const bytes = Buffer.byteLength(body);
-        // Evict the largest other partitions when the total budget is exhausted. No repeated full serialization.
-        let total = Object.values(manifest.sessions).reduce((sum, entry) => sum + entry.bytes, 0);
-        for (const [otherId, entry] of Object.entries(manifest.sessions).sort((a, b) => b[1].bytes - a[1].bytes)) {
-          if (total + bytes <= this.maxBytes) break;
-          total -= entry.bytes;
-          retired.push(entry.file);
-          delete manifest.sessions[otherId];
+      const staged: string[] = [];
+      let total = Object.values(manifest.sessions).reduce((sum, entry) => sum + entry.bytes, 0);
+      const entries = [...updates];
+      // Quota eviction can affect the next input. Only independent settings
+      // writes may overlap, and all writers settle before we release the lock.
+      const width = this.compact || this.maxBytes !== Number.MAX_SAFE_INTEGER ? 1 : 8;
+      try {
+        for (let index = 0; index < entries.length; index += width) {
+          const writes = await Promise.allSettled(entries.slice(index, index + width).map(async ([id, update]) => {
+            const old = manifest.sessions[id];
+            let value = update(old ? await this.readEntry(old, id) : null);
+            if (value === null) return null;
+            value = this.normalize(value, id);
+            if (this.compact) value = this.compact(value, this.maxBytes);
+            const body = JSON.stringify(value);
+            const bytes = Buffer.byteLength(body);
+            if (bytes > this.maxBytes) throw new Error('Session partition exceeds storage quota');
+            const file = `${crypto.createHash('sha256').update(id).digest('hex')}-${crypto.randomUUID()}.json`;
+            await fs.writeFile(path.join(this.root, file), body, { mode: 0o600, flag: 'wx' });
+            return { file, bytes, value };
+          }));
+          for (const [offset, write] of writes.entries()) {
+            const id = entries[index + offset]![0];
+            if (write.status === 'rejected') { failures.set(id, write.reason); continue; }
+            const old = manifest.sessions[id];
+            if (old) { total -= old.bytes; retired.push(old.file); }
+            delete manifest.sessions[id];
+            if (!write.value) continue;
+            const { file, bytes, value } = write.value;
+            if (total + bytes > this.maxBytes) {
+              for (const [otherId, entry] of Object.entries(manifest.sessions).sort((a, b) => b[1].bytes - a[1].bytes)) {
+                if (total + bytes <= this.maxBytes) break;
+                total -= entry.bytes;
+                retired.push(entry.file);
+                delete manifest.sessions[otherId];
+              }
+            }
+            manifest.sessions[id] = { file, bytes };
+            total += bytes;
+            staged.push(file);
+            this.cacheValue(file, value, bytes);
+          }
         }
-        if (bytes > this.maxBytes) throw new Error('Session partition exceeds storage quota');
-        const file = `${crypto.createHash('sha256').update(id).digest('hex')}-${crypto.randomUUID()}.json`;
-        await fs.writeFile(path.join(this.root, file), body, { mode: 0o600, flag: 'wx' });
-        manifest.sessions[id] = { file, bytes };
-        this.cacheValue(file, value, bytes);
+        if (failures.size !== updates.size) await this.commit(manifest);
+        for (const file of retired) this.dropCached(file);
+        return failures;
+      } catch (error) {
+        for (const file of staged) this.dropCached(file);
+        throw error;
+      } finally {
+        this.scheduleCleanup();
       }
-      await this.commit(manifest);
-      // Keep the preceding manifest and its shards for recovery. Older orphans are removed off the request path.
-      this.scheduleCleanup();
-      for (const file of retired) this.dropCached(file);
     });
   }
 

@@ -53,13 +53,13 @@ export class CanonicalTimelineStore {
     for (const column of ['changed', 'live']) if (!columns.some(item => item.name === column)) this.db.exec(`ALTER TABLE messages ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
   }
   /** Only the latest delta per session is retained; reads and item changes flush it. */
-  upsertDelta(session: string, message: Message): Message {
+  upsertDelta(session: string, message: Message): Message & { deltaBaseVersion: number } {
     if (this.flushError) this.flush();
     let prior = this.pending.get(session);
     if (prior && (prior.itemId !== message.itemId || prior.turnId !== message.turnId || prior.phase !== message.phase)) { this.flush(); prior = undefined; }
     const id = prior?.timeline?.id ?? this.identity(session, message);
     const row = !prior ? this.prepare('SELECT * FROM messages WHERE session=? AND id=?').get(session, id) as unknown as Row | undefined : undefined;
-    if (!prior && !row) return this.upsert(session, message);
+    if (!prior && !row) return { ...this.upsert(session, message), deltaBaseVersion: 0 };
     const checkpoint = prior?.timeline ?? this.checkpointWithoutFlush(session);
     const timeline = { ...checkpoint, id, position: prior?.timeline?.position ?? row!.position,
       version: (prior?.timeline?.version ?? row!.version) + 1, revision: checkpoint.revision + 1, aliases: aliases(message) };
@@ -72,7 +72,7 @@ export class CanonicalTimelineStore {
       this.flushTimer = setTimeout(() => { this.flushTimer = undefined; try { this.flush(); } catch (error) { this.flushError = error; } }, 250);
       this.flushTimer.unref();
     }
-    return next;
+    return { ...next, deltaBaseVersion: timeline.version - 1 };
   }
   flush(): void {
     if (this.inTransaction) return;
@@ -117,7 +117,11 @@ export class CanonicalTimelineStore {
       const id = this.identity(session, message);
       const row = this.prepare('SELECT * FROM messages WHERE session=? AND id=?').get(session, id) as unknown as Row | undefined;
       const last = this.prepare('SELECT MAX(position) AS position FROM messages WHERE session=?').get(session) as { position: number | null };
-      this.write(session, message, row?.position ?? (last.position ?? 0) + 1, row, true);
+      const prior = row ? JSON.parse(row.payload) as Message : null;
+      const body = prior ? { ...message, timelineAliases: [...new Set([...aliases(prior), ...aliases(message)])].slice(-16) } : message;
+      const payload = JSON.stringify(withoutTimeline(body));
+      this.write(session, { id, position: row?.position ?? (last.position ?? 0) + 1, payload, bytes: Buffer.byteLength(payload) },
+        row, true, message.timeline, this.checkpoint(session).revision);
       this.trim(session);
       const checkpoint = this.checkpoint(session);
       const saved = this.prepare('SELECT * FROM messages WHERE session=? AND id=?').get(session, id) as unknown as Row | undefined;
@@ -133,7 +137,7 @@ export class CanonicalTimelineStore {
       const identities = new Map<Message, string>();
       const identity = (message: Message) => {
         let id = identities.get(message);
-        if (!id) { id = this.identity(session, message); identities.set(message, id); }
+        if (!id) { id = previous.length ? this.identity(session, message) : canonicalId(session, message); identities.set(message, id); }
         return id;
       };
       const hasRealUser = history.some(message => message.role === 'user' && message.meta !== 'preview')
@@ -214,19 +218,22 @@ export class CanonicalTimelineStore {
         return old && old.position !== index + 1;
       });
       if (reordered || removed || incompatibleOrder) this.reset(session);
+      // BEGIN IMMEDIATE serializes these writes. Carry the revision inside this
+      // transaction instead of re-ensuring and re-reading the session per row.
+      let revision = this.checkpoint(session).revision;
       const materialized: Row[] = [];
       ordered.forEach((message, index) => {
         const id = identity(message), old = byId.get(id);
         const payload = JSON.stringify(withoutTimeline(message));
-        const row: Row = { id, position: index + 1, version: old && old.payload === payload && old.position === index + 1 ? old.version : old ? old.version + 1 : this.checkpoint(session).revision + 1,
+        const row: Row = { id, position: index + 1, version: old && old.payload === payload && old.position === index + 1 ? old.version : old ? old.version + 1 : revision + 1,
           payload, bytes: Buffer.byteLength(payload), changed: old?.changed ?? 0, live: old && (protectedRow(old) || !seen.has(id)) ? old.live : 0 };
         materialized.push(row);
-        if (retainedIds.has(id)) this.write(session, message, index + 1, old, row.live !== 0, old ? parsed.get(old.id) : undefined, id);
+        if (retainedIds.has(id)) revision = this.write(session, row, old, row.live !== 0, message.timeline, revision);
       });
       this.trim(session);
       const checkpoint = this.checkpoint(session);
       // Persistence is bounded; provider history remains fully traversable by HTTP keyset pages.
-      const persisted = new Set(this.rows(session).map(row => row.id));
+      const persisted = new Set(this.prepare('SELECT id FROM messages WHERE session=?').all(session).map(row => row.id));
       return { items: materialized.map(row => this.present(persisted.has(row.id) ? row : { ...row, version: checkpoint.revision }, checkpoint)), checkpoint };
     });
   }
@@ -259,21 +266,25 @@ export class CanonicalTimelineStore {
     }
   }
   private reset(session: string): void { this.prepare('UPDATE sessions SET generation=?,revision=revision+1 WHERE session=?').run(randomUUID(), session); }
-  private write(session: string, message: Message, position: number, old?: Row, live = false, prior: Message | undefined = old ? JSON.parse(old.payload) as Message : undefined, id = this.identity(session, message)): void {
-    const body = prior ? { ...message, timelineAliases: [...new Set([...aliases(prior), ...aliases(message)])].slice(-16) } : message;
-    const payload = JSON.stringify(withoutTimeline(body));
-    if (Buffer.byteLength(payload) > this.maxBytes) {
+  private write(session: string, row: Pick<Row, 'id' | 'position' | 'payload' | 'bytes'>,
+    old: Row | undefined, live: boolean, timeline: Message['timeline'], revision: number): number {
+    const { id, position, payload, bytes } = row;
+    if (bytes > this.maxBytes) {
       if (old) this.removeRow(session, old);
       this.reset(session);
-      return;
+      return revision + 1;
     }
-    if (old?.payload === payload && old.position === position && (message.timeline?.version ?? 0) <= old.version) {
+    if (old?.payload === payload && old.position === position && (timeline?.version ?? 0) <= old.version) {
       if (!live && old.live) this.prepare('UPDATE messages SET live=0 WHERE session=? AND id=?').run(session, old.id);
-      return;
+      return revision;
     }
-    this.prepare('INSERT INTO messages VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(session,id) DO UPDATE SET position=excluded.position,version=excluded.version,payload=excluded.payload,bytes=excluded.bytes,changed=excluded.changed,live=excluded.live').run(session, id, position, Math.max(message.timeline?.version ?? 0, old ? old.version + 1 : this.checkpoint(session).revision + 1), payload, Buffer.byteLength(payload), Math.max(message.timeline?.revision ?? 0, this.checkpoint(session).revision + 1), live ? (old?.live === 0 ? 2 : old?.live ?? 1) : 0);
-    this.totalBytes += Buffer.byteLength(payload) - (old?.bytes ?? 0);
-    this.prepare('UPDATE sessions SET revision=MAX(revision+1,?) WHERE session=?').run(message.timeline?.revision ?? 0, session);
+    const version = Math.max(timeline?.version ?? 0, old ? old.version + 1 : revision + 1);
+    const changed = Math.max(timeline?.revision ?? 0, revision + 1);
+    this.prepare('INSERT INTO messages VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(session,id) DO UPDATE SET position=excluded.position,version=excluded.version,payload=excluded.payload,bytes=excluded.bytes,changed=excluded.changed,live=excluded.live')
+      .run(session, id, position, version, payload, bytes, changed, live ? (old?.live === 0 ? 2 : old?.live ?? 1) : 0);
+    this.totalBytes += bytes - (old?.bytes ?? 0);
+    this.prepare('UPDATE sessions SET revision=? WHERE session=?').run(changed, session);
+    return changed;
   }
   private present(row: Row, checkpoint: TimelineCheckpoint): Message {
     const message = JSON.parse(row.payload) as Message;

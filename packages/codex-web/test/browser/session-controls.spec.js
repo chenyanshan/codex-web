@@ -25,9 +25,12 @@ test('compact running header and circular latest control remain usable with long
   await page.route(`**/api/turns/${turnId}/interrupt`, route => { interrupts++; expect(route.request().method()).toBe('POST'); return route.fulfill({ json: { ok: true } }); });
   await page.goto('/'); await page.locator(`[data-session-id="${id}"]`).click();
   await expect(page.locator('#timeline')).toContainText('Review step 11');
-  const stop = page.getByRole('button', { name: 'Stop', exact: true });
-  await expect(stop).toBeVisible(); await expect(stop.locator('svg')).toBeVisible();
-  expect(await stop.textContent()).toBe('Stop');
+  const mobile = info.project.use.isMobile;
+  const stop = page.getByRole('button', { name: mobile ? 'Stop current turn' : 'Stop', exact: true });
+  const primary = mobile ? page.locator('#send-button') : stop;
+  await expect(primary).toBeVisible();
+  await expect(primary.locator('svg')).toBeVisible();
+  if (mobile) await expect(page.locator('#visible-stop-button, #stop-button')).toHaveCount(0);
   await page.locator('#timeline').evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); });
   const latest = page.getByRole('button', { name: 'Back to latest', exact: true });
   await expect(latest).toBeVisible();
@@ -42,13 +45,20 @@ test('compact running header and circular latest control remain usable with long
     expect(title.x + title.width).toBeLessThanOrEqual(actions.x);
     expect(arrow.width).toBe(44); expect(arrow.height).toBe(44);
     expect(arrow.y + arrow.height).toBeLessThanOrEqual(composer.y);
-    if (info.project.name.startsWith('mobile')) expect((await stop.boundingBox()).height).toBeGreaterThanOrEqual(44);
+    if (mobile) expect((await primary.boundingBox()).height).toBeGreaterThanOrEqual(44);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await page.screenshot({ path: `docs/audits/2026-09-25-session-polish-evidence/session-controls-${info.project.name}-${width}.png` });
   }
   await latest.focus(); await page.keyboard.press('Enter');
   await expect.poll(() => page.locator('#timeline').evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(2);
   await expect(latest).toBeHidden();
+  if (mobile) {
+    await page.locator('#settings-toggle').tap();
+    await expect(stop).toBeInViewport();
+    expect((await stop.boundingBox()).height).toBeGreaterThanOrEqual(44);
+  }
+  await expect(stop).toBeVisible();
+  expect(await stop.textContent()).toBe('Stop');
   await stop.focus(); await page.keyboard.press('Enter');
   await expect.poll(() => interrupts).toBe(1);
   expect(errors).toEqual([]);

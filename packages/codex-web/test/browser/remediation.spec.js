@@ -1,5 +1,6 @@
 import { scrollGesture } from './helpers/timeline-scroll.js';
 import { test, expect } from '@playwright/test';
+import { expectRunningStop } from './helpers/turn-controls.js';
 
 const id = 'session_browser_history';
 const fixtureToken = 'browser-fixture-token';
@@ -344,7 +345,8 @@ test('all themes keep secondary session text readable and phone work controls at
   }
   await page.locator('button[data-session-id="session_browser_fixture"]').click();
   await expect(page.locator('#open-work-details-button')).toBeVisible();
-  for (const selector of ['#open-work-details-button', '#visible-stop-button', '#settings-toggle']) {
+  await expectRunningStop(page);
+  for (const selector of ['#open-work-details-button', '#send-button', '#settings-toggle']) {
     const box = await page.locator(selector).boundingBox();
     expect(box.height, selector).toBeGreaterThanOrEqual(44);
     expect(box.width, selector).toBeGreaterThanOrEqual(44);

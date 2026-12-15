@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { expectRunningStop } from './helpers/turn-controls.js';
 
 test.use({ serviceWorkers: 'block' });
 const id = 'session_browser_fixture';
@@ -67,7 +68,7 @@ test('rename saves a native name while preserving the running turn and draft, wi
   await expect(page.locator('#session-name-form')).toHaveCount(0);
   await expect(page.locator('.chat-title-stack .project-title')).toHaveText(name);
   await expect(page.locator('.chat-title-stack .project-title b')).toHaveCount(0);
-  await expect(page.locator('#visible-stop-button')).toBeVisible();
+  await expectRunningStop(page);
   await expect(page.locator('#prompt-input')).toHaveValue('Unsent draft stays here');
   await page.reload();
   await expect(page.locator('.chat-title-stack .project-title')).toHaveText(name);

@@ -217,7 +217,11 @@ test('an invalid newer cursor leaves the window readable until an explicit retry
   expect(target).toBeTruthy();
   await page.mouse.click(target.x + target.width / 2, target.y + target.height / 2);
   await expect(page.locator('#timeline')).toContainText('Newest response');
-  if (info.project.name.startsWith('mobile')) await page.locator('#back-to-list-button').click();
+  if (info.project.name.startsWith('mobile') || info.project.name === 'desktop-portrait') {
+    await expect(list(page)).toBeHidden();
+    await page.locator('#back-to-list-button').click();
+  }
+  await expect(list(page)).toBeVisible();
   await expectPosition(page, rowId(54), offset);
   await page.locator('#load-latest-sessions-button').click();
   await expectRange(page, 1, 30);

@@ -4962,3 +4962,67 @@ test('archive and restore retain order even when native operations update timest
   const coldRuntime = new CodexWebRuntime({ client });
   assert.equal((await coldRuntime.unarchiveSession('thread_1'))?.listOrderAt, 199);
 });
+
+test('archive checks skip bodies after long metadata, preserve legacy fallback and see replacement files', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-archive-head-'));
+  const previous = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = home;
+  const runtime = new CodexWebRuntime({ client: createThreadListClient(async () => ({ items: [], nextCursor: null })) });
+  t.after(async () => {
+    await runtime.stop();
+    if (previous === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previous;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const directory = path.join(home, 'archived_sessions');
+  fs.mkdirSync(directory);
+  const file = path.join(directory, 'unrelated-name.jsonl');
+  const content = (id: string) => [
+    JSON.stringify({ type: 'session_meta', payload: { instructions: '🌊'.repeat(21000), id } }),
+    JSON.stringify({ type: 'turn_context', payload: { turn_id: 'turn' } }),
+  ].join('\n');
+  fs.writeFileSync(file, content('old'));
+  const read = t.mock.method(fs.promises, 'readFile');
+  assert.equal(await runtime.isSessionArchived('active'), false);
+  assert.equal(read.mock.calls.filter(call => call.arguments[0] === file).length, 0);
+  fs.writeFileSync(file, content('active'));
+  assert.equal(await runtime.isSessionArchived('active'), true);
+  fs.writeFileSync(file, 'invalid legacy line\n' + content('legacy'));
+  assert.equal(await runtime.isSessionArchived('legacy'), true);
+  assert.equal(await runtime.isSessionArchived('active'), false);
+});
+
+test('refreshing long histories cannot evict the active stream owner or break canonical deltas', async () => {
+  const client = createThreadListClient(async () => ({ items: [], nextCursor: null }));
+  const done = Promise.withResolvers<ProviderTurnResult>();
+  let emit!: (text: string) => Promise<void>;
+  client.startTurn = async ({ onProgress, onTurnStarted }) => {
+    emit = async text => { await onProgress?.({ text, delta: text.slice(-1), outputKind: 'final_answer', itemId: 'answer', eventType: 'delta' }); };
+    await onTurnStarted?.({ threadId: 'thread_1', turnId: 'active' });
+    return done.promise;
+  };
+  const runtime = new CodexWebRuntime({ codexBin: 'codex', defaultCwd: '/workspace', client });
+  try {
+    await runtime.startTurn('thread_1', { text: 'continue' });
+    await emit('a');
+    client.readThread = async id => ({ ...createThread(id), turns: Array.from({ length: 1200 },
+      (_, i) => ({ id: 'past-' + i, status: 'completed', items: [], error: null })) });
+    const refreshed = await runtime.readSession('thread_1');
+    const anchor = refreshed.timeline?.find(item => item.itemId === 'answer')?.timeline;
+    assert.ok(anchor);
+    assert.equal(runtime.threadIdForTurn('active'), 'thread_1');
+    assert.equal(runtime.threadIdForTurn('past-200'), null);
+    assert.equal(runtime.threadIdForTurn('past-1199'), 'thread_1');
+    await emit('ab');
+    const deltas = runtime.getTurnEvents('active').map(entry => entry.event).filter(event => event.type === 'assistant.delta');
+    assert.equal(deltas[0]!.deltaBaseVersion, 0);
+    assert.ok(deltas[1]!.timeline);
+    assert.equal(deltas[1]!.deltaBaseVersion, anchor.version);
+    assert.equal(deltas[1]!.timeline.version, anchor.version + 1);
+    assert.equal(deltas[1]!.timeline.generation, anchor.generation);
+    assert.equal(runtime.getTurnEventSnapshot('active').find(entry => entry.event.type === 'assistant.delta')?.event.timeline?.version, deltas[1]!.timeline.version);
+  } finally {
+    done.resolve({ threadId: 'thread_1', turnId: 'active', outputText: 'ab', status: 'completed' });
+    await runtime.stop();
+  }
+});

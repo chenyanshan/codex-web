@@ -57,3 +57,24 @@ The output contains `samples.jsonl` and `summary.json`. Samples capture output, 
 Each run stops on macOS pressure levels other than 1, unavailable pressure/RSS measurements, 256 MiB JS isolate heap, 1 GiB dedicated browser-tree RSS, fixture errors or workload overruns. A two-second watchdog and phase checks enforce these sampled limits. The dedicated browser is terminated on failure. No snapshots, reloads or allocation profiles run during the measured workload. Use the separate allocation recorder for stack evidence.
 
 The comparison rejects incomplete or mismatched runs, asset identity or lifecycle failures, and gaps in phase samples. It reports sampled values at equivalent points. This workload isolates page rendering and idle retention under fixed synthetic conditions. Its scope excludes the production app-server, actual old-tab crashes, mobile OS suspension, and manual deep pagination.
+
+## Local performance comparisons
+
+Use Node 24 and a production build. The browser probe launches a separate Chromium instance. It binds the fixture only to loopback and uses disposable authentication, settings, SQLite history, archives and browser storage. The provider supplies deterministic turns and never sends a model prompt. The optional native probe requires the local Codex CLI. It uses an empty temporary Codex home and an ephemeral read-only thread.
+
+```sh
+npm run build
+INPUT_PROBE=1 RUNS=7 node scripts/diagnostics/performance.mjs
+INPUT_PROBE=1 RUNS=5 LINK_RTT_MS=80 node scripts/diagnostics/performance.mjs
+INPUT_PROBE=1 RUNS=5 RTT_MS=80 node scripts/diagnostics/performance.mjs
+node scripts/diagnostics/performance-projection.mjs
+node scripts/diagnostics/performance-native.mjs
+```
+
+Use Playwright's Chromium headless shell or supply an installed browser through `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`. For a comparison, run the same scripts, browser and options against each revision's own build in separate checkouts. Keep the web assets under `packages/codex-web/dist/public`. Run the measurements sequentially with tests and builds idle. JSON goes to stdout, with samples and diagnostics on stderr. A failed trial returns a nonzero process status and is listed separately from the successful timings. `TRACE_RUN=1` includes fixture requests and resource timing details. `PROFILE=/tmp/web.cpu` saves the last browser CPU profile.
+
+- The browser opens a fresh, already authenticated mobile session. `fcp` comes from the Paint Timing API. `listDom`, `openDom`, `firstDom` and `lastDom` end when the expected content is in the DOM. Their counterparts `list`, `open`, `sendFirst` and `sendLast` wait for two animation frames as a display approximation. Browser scheduling affects those numbers. All durations are in milliseconds.
+- `inputHandler` measures the input event from capture through bubbling. `INPUT_PROBE=1` adds a separate 120-edit scenario with one forced layout check per edit. `editLayouts` counts browser layout passes during that batch.
+- `LINK_RTT_MS` adds half the requested delay before forwarding a request and half before returning response headers in a separate worker. It paces aggregate body transfers at 1 MB/s down and 0.5 MB/s up. `RTT_MS` instead applies Chromium CDP network emulation with the same nominal rates. These controls are mutually exclusive. The direct Node HTTP probes always use the original loopback endpoint.
+- `submitBytes` counts decoded response bytes. `preTerminalBytes` counts decoded SSE data reported by Chromium through observation of the last output. The fixture waits for the full ordered answer before triggering the terminal event. `replay` measures a separate already-buffered 2,048-frame consumer pass. One single-user project catalog 404 is recorded separately. Other HTTP errors, missing output and failure to exit the running state fail the trial.
+- The projection probe measures a 10,000-delta answer and 256 additional deltas after reaching the retained text limit. It compares the output against the reference truncation rules outside the timed section. The native probe times startup, listing, thread creation and reading metadata. Neither includes inference latency.
