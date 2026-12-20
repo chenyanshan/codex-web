@@ -424,7 +424,7 @@
         discardSupersededFailedSubmissions(sessions);
         syncCurrentWorkDetailsAccessFromSessions(sessions);
         enforceKnownWorkDetailsAccess();
-        persistSessionsCache();
+        persistSessionsCache({ coalesce: mode === 'refresh' });
         if (current(operation) && scope === currentSessionScope()) {
           state.sessions = [...sessions];
           state.sessionsScope = scope;

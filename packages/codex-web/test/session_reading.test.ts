@@ -46,6 +46,25 @@ test('user scroll invalidates delayed restoration even within the same session',
   controller.flush();
 });
 
+test('a suspended renderer queues only the latest reading correction and rechecks user input', async () => {
+  const { controller, timeline, frames, prepend } = await harness();
+  for (let i = 0; i < 500; i++) {
+    timeline.scrollTop = 200 + i;
+    controller.restore(controller.capture());
+  }
+  assert.equal(frames.length, 1);
+  prepend(100);
+  frames.shift()!();
+  assert.equal(timeline.scrollTop, 799);
+  controller.restore(controller.capture());
+  assert.equal(frames.length, 1);
+  controller.input();
+  timeline.scrollTop = 123;
+  frames.shift()!();
+  assert.equal(timeline.scrollTop, 123);
+  controller.flush();
+});
+
 test('delayed frame from another session or user cannot reposition the active timeline', async () => {
   const { controller, timeline, state, frames } = await harness();
   const snapshot = controller.capture(); controller.restore(snapshot);

@@ -95,8 +95,8 @@ export async function startSoakFixture(assets) {
     const { workload } = turn;
     return [
       ...activeHistory,
-      message(workload.itemKey, workload.turnId, 'assistant', workload.text, 'final'),
-      message(workload.ackKey, workload.turnId, 'assistant', workload.acknowledgement, 'commentary'),
+      { ...message(workload.itemKey, workload.turnId, 'assistant', workload.text, 'final'), itemId: workload.itemId },
+      { ...message(workload.ackKey, workload.turnId, 'assistant', workload.acknowledgement, 'commentary'), itemId: workload.ackId },
     ];
   }
 
@@ -105,10 +105,10 @@ export async function startSoakFixture(assets) {
     const { workload, emittedParts, acknowledged } = turn;
     if (emittedParts && anchors.includes(workload.itemKey)) {
       const text = workload.parts.slice(0, emittedParts).join('');
-      return message(workload.itemKey, workload.turnId, 'assistant', text, 'final');
+      return { ...message(workload.itemKey, workload.turnId, 'assistant', text, 'final'), itemId: workload.itemId };
     }
     if (acknowledged && anchors.includes(workload.ackKey)) {
-      return message(workload.ackKey, workload.turnId, 'assistant', workload.acknowledgement, 'final');
+      return { ...message(workload.ackKey, workload.turnId, 'assistant', workload.acknowledgement, 'commentary'), itemId: workload.ackId };
     }
     return null;
   }

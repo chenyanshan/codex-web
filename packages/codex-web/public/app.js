@@ -88,7 +88,6 @@ const STREAM_RETRY_JITTER = 0.25;
 const SESSION_RECONCILE_TIMEOUT_MS = 12_000;
 const SESSION_TIMELINE_PAGE_TIMEOUT_MS = 12_000;
 const APP_VERSION_CHECK_COOLDOWN_MS = 15_000;
-const TIMELINE_PERSIST_DEBOUNCE_MS = 750;
 const LOCAL_TURN_SYNC_GRACE_MS = 10_000;
 const SESSION_DETAIL_CACHE_FRESH_MS = 3 * 60_000;
 const DESKTOP_WORKSPACE_MIN_WIDTH = 980;
@@ -452,7 +451,8 @@ let appSettingsLoadFailed = false;
 
 const app = document.querySelector('#app');
 let composerResizeObserver = null;
-let composerOffsetRun = 0;
+const { latestFrame } = globalThis.CodexWebSessionReading;
+const composerFrame = latestFrame(), followFrame = latestFrame(), focusFrame = latestFrame();
 let observedComposer = null, observedHeader = null;
 let composerOffsetValues = [];
 let composerStatusNode = null, composerStatusHtml = '';
@@ -480,7 +480,8 @@ let streamRecoveryPromise = null;
 let streamRecoveryKey = '';
 let sessionReconcileKey = '';
 let sessionReconcileRetry = { owner: '', failures: 0, after: 0 };
-let timelineGapRecovery = { owner: '', turnId: '', failures: 0, after: 0, pending: false, timer: null };
+let timelineGapRecovery = null;
+let projectionRevision = 0;
 const liveWorkParts = new WeakMap();
 let timelineRevision = 0;
 let timelineContentRevision = 0;
@@ -514,7 +515,6 @@ let timelinePersistTimer = null;
 let chatDynamicUiFramePending = false;
 let chatTimelineDirty = false;
 let turnReplayPresentation = null;
-const dirtyTimelineEntryIds = new Set();
 let sessionFileLoadAbortController = null;
 let sessionTimelinePageRequest = null;
 let activeMessageReaderId = '';
@@ -546,6 +546,13 @@ const browserStorage = {
   setItem: (key, value) => localStorage.setItem(key, value),
   removeItem: (key) => localStorage.removeItem(key),
 };
+const { createCacheWriter, checkpointInterval } = globalThis.CodexWebTimelineModel;
+// A storage event may run after a timer or pagehide in a suspended tab.
+let cacheOwner = state.token || null;
+const cacheStorage = { ...browserStorage, current: () => localStorage.getItem(TOKEN_KEY) === cacheOwner };
+const sessionsWriter = createCacheWriter(cacheStorage, SESSIONS_CACHE_KEY, serializeSessionsCache);
+const timelineWriter = createCacheWriter(cacheStorage, TIMELINE_CACHE_KEY,
+  () => serializeTimelineCache(state.timelineCache, TIMELINE_CACHE_VERSION));
 const promptDraftStore = globalThis.CodexWebDrafts.createStore(browserStorage);
 const SESSION_READING = globalThis.CodexWebSessionReading.createController({
   getSessionId: () => state.sessionId || '', getOwner: currentDraftOwnerKey,
@@ -807,6 +814,7 @@ async function loadSharedSessionFromLocationOnce() {
     setLoggedOut('Shared session not found');
     return null;
   }
+  cacheOwner = null;
   state.token = '';
   state.authSession = {
     id: 'share',
@@ -980,6 +988,9 @@ function setLoggedOut(message = '') {
   cancelSessionFileLoad();
   clearSessionFileState();
   clearScheduledTimelineSave();
+  cacheOwner = null;
+  sessionsWriter.cancel();
+  timelineWriter.cancel();
   removeOptionalStoredValue(SESSIONS_CACHE_KEY);
   removeOptionalStoredValue(TIMELINE_CACHE_KEY);
   clearWorkspaceState();
@@ -1097,7 +1108,7 @@ function sameTimelineContext(previous, next) {
   return previous && next.context.every((value, index) => value === previous.context[index]);
 }
 
-function sameTimelineItems(previous, next) {
+function sameItemReferences(previous, next) {
   return previous === next || previous.length === next.length && next.every((item, index) => item === previous[index]);
 }
 
@@ -1311,7 +1322,7 @@ function syncFocusScope() {
     return;
   }
   activeFocusScopeKey = scope.key;
-  requestAnimationFrame(() => {
+  focusFrame(() => {
     const latest = activeFocusScope();
     if (latest.key !== scope.key || !latest.element) {
       return;
@@ -2894,7 +2905,7 @@ function renderTimeline(presentation = timelinePresentation()) {
     timelineRenderPass.presentation = presentation;
     if (timelineRenderPass.previousNode?.nodeType === 1 && renderedTimeline?.node === timelineRenderPass.previousNode
       && sameTimelineContext(renderedTimeline.presentation, presentation)
-      && sameTimelineItems(renderedTimeline.presentation.items, presentation.items)) {
+      && sameItemReferences(renderedTimeline.presentation.items, presentation.items)) {
       retainedTimeline = timelineRenderPass.previousNode;
       return '';
     }
@@ -4435,7 +4446,6 @@ function openAttachmentPicker() {
 }
 
 function resetComposerOffset() {
-  composerOffsetRun += 1;
   if (composerResizeObserver) {
     composerResizeObserver.disconnect();
     composerResizeObserver = null;
@@ -4452,9 +4462,8 @@ function measureComposerOffset(force = false) {
   if (!composerWrap) { resetComposerOffset(); return; }
   const header = document.querySelector('.chat-topbar');
   if (!force && observedComposer === composerWrap && observedHeader === header && composerResizeObserver) return;
-  const run = ++composerOffsetRun;
-  requestAnimationFrame(() => {
-    if (run !== composerOffsetRun) return;
+  composerFrame(() => {
+    if (document.querySelector('.composer-wrap') !== composerWrap) return;
     const applyComposerOffset = () => {
       if (document.querySelector('.composer-wrap') !== composerWrap) return;
       const h = Math.ceil(composerWrap.getBoundingClientRect().height), hh = document.querySelector('.chat-topbar')?.getBoundingClientRect?.().height || 80;
@@ -4598,7 +4607,7 @@ function syncComposerAttachButton() {
   leadingControls.appendChild(button);
 }
 
-function refreshChatDynamicUi({ dirtyEntryIds = [], timelineChanged = true } = {}) {
+function refreshChatDynamicUi({ timelineChanged = true } = {}) {
   if (markVisibleSessionResultRead()) refreshVisibleSessionCards();
   if (state.view !== 'chat' && !(state.view === 'sessions' && isDesktopLayout())) {
     return false;
@@ -4613,9 +4622,9 @@ function refreshChatDynamicUi({ dirtyEntryIds = [], timelineChanged = true } = {
     const next = timelinePresentation();
     const previous = renderedTimeline?.node === timeline ? renderedTimeline.presentation : null;
     const sameContext = sameTimelineContext(previous, next);
-    if (!sameContext || !sameTimelineItems(previous.items, next.items)) {
+    if (!sameContext || !sameItemReferences(previous.items, next.items)) {
       if (boundTimeline !== timeline) beginTimelineEventBindings();
-      if (!sameContext || !updateTimelineProjectionDom(timeline, dirtyEntryIds, previous.items, next.items)) {
+      if (!sameContext || !updateTimelineProjectionDom(timeline, previous.items, next.items)) {
         timeline.innerHTML = renderTimeline(next);
       }
       renderedTimeline = { node: timeline, presentation: next };
@@ -4632,66 +4641,36 @@ function refreshChatDynamicUi({ dirtyEntryIds = [], timelineChanged = true } = {
   return true;
 }
 
-function updateTimelineProjectionDom(timeline, dirtyEntryIds, previousItems, visibleItems) {
-  const ids = new Set(dirtyEntryIds);
-  if (!ids.size || !timeline?.querySelectorAll || timeline.querySelector?.('.empty-state')) {
-    return false;
+function updateTimelineProjectionDom(timeline, previous, visible) {
+  // Compare just the two bounded DOM windows. Queuing every streamed id until
+  // the next paint would retain unbounded work in a background tab.
+  if (!previous.length || previous.length > visible.length || visible.length - previous.length > 1
+    || !timeline?.querySelectorAll || timeline.querySelector?.('.empty-state')) return false;
+  const changed = [];
+  for (let i = 0; i < visible.length; i++) {
+    const item = visible[i];
+    if (item === previous[i]) continue;
+    if (!item.id || previous[i] && previous[i].id !== item.id
+      || item.kind !== 'message' || item.role !== 'assistant') return false;
+    changed.push(i);
   }
-  if (previousItems.length > visibleItems.length || visibleItems.length - previousItems.length > 1
-    || previousItems.some((item, index) => item.id !== visibleItems[index].id)
-    || visibleItems.some((item, index) => item !== previousItems[index] && !ids.has(item.id))) return false;
-  const templateProbe = document.createElement?.('template');
-  if (!templateProbe?.content) {
-    return false;
-  }
-  if (ids.size === 1) {
-    const id = ids.values().next().value;
-    const index = visibleItems.findIndex(item => item.id === id);
-    if (index < 0 || visibleItems[index] === previousItems[index]) return true;
-    const item = visibleItems[index];
+  if (!document.createElement?.('template')?.content) return false;
+  const nodes = changed.length > 1 ? new Map([...timeline.querySelectorAll('[data-timeline-id]')]
+    .map(node => [node.getAttribute('data-timeline-id'), node])) : null;
+  for (const i of changed) {
+    const item = visible[i], id = item.id;
     const last = timeline.lastElementChild;
-    const current = last?.getAttribute('data-timeline-id') === id ? last
+    const current = nodes ? nodes.get(id) : last?.getAttribute('data-timeline-id') === id ? last
       : timeline.querySelector(`[data-timeline-id="${CSS.escape(id)}"]`);
-    if (current && patchStreamMessage(current, item, previousItems[index])) return true;
+    if (current && patchStreamMessage(current, item, previous[i])) continue;
     const replacement = htmlToElement(renderTimelineItem(item));
     if (!replacement) return false;
     if (current) current.replaceWith(replacement);
     else {
-      if (index !== visibleItems.length - 1) return false;
+      if (i !== previous.length) return false;
       const loading = sessionTimelinePageRequest?.direction === 'after' && timeline.querySelector('[data-timeline-page-loading]');
       timeline.insertBefore(replacement, loading || timeline.querySelector('#user-input-questions'));
     }
-    return true;
-  }
-  const visibleById = new Map(visibleItems.map((item, index) => [item.id, { item, previous: previousItems[index] }]));
-  const nodesById = new Map(
-    [...timeline.querySelectorAll('[data-timeline-id]')]
-      .map((node) => [node.getAttribute('data-timeline-id') || '', node])
-      .filter(([id]) => id),
-  );
-  for (const id of ids) {
-    const row = visibleById.get(id);
-    if (!row || row.item === row.previous) continue;
-    const { item, previous } = row;
-    const current = nodesById.get(id);
-    if (current && patchStreamMessage(current, item, previous)) {
-      continue;
-    }
-    const replacement = htmlToElement(renderTimelineItem(item));
-    if (!replacement) {
-      return false;
-    }
-    if (current?.replaceWith) {
-      current.replaceWith(replacement);
-      nodesById.set(id, replacement);
-      continue;
-    }
-    if (visibleItems.at(-1)?.id !== id || !timeline.appendChild) {
-      return false;
-    }
-    const loadingAfter = sessionTimelinePageRequest?.direction === 'after' && timeline.querySelector('[data-timeline-page-loading]');
-    timeline.insertBefore(replacement, loadingAfter || timeline.querySelector('#user-input-questions'));
-    nodesById.set(id, replacement);
   }
   return true;
 }
@@ -4761,22 +4740,17 @@ function refreshVisibleSessionCards() {
   return true;
 }
 
-function scheduleChatDynamicUiRefresh(entryId = '', timelineChanged = true) {
+function scheduleChatDynamicUiRefresh(timelineChanged) {
   chatTimelineDirty ||= timelineChanged;
-  if (entryId) {
-    dirtyTimelineEntryIds.add(entryId);
-  }
   if (chatDynamicUiFramePending) {
     return;
   }
   chatDynamicUiFramePending = true;
   requestAnimationFrame(() => {
     chatDynamicUiFramePending = false;
-    const dirtyEntryIds = [...dirtyTimelineEntryIds];
-    dirtyTimelineEntryIds.clear();
     const timelineChanged = chatTimelineDirty;
     chatTimelineDirty = false;
-    refreshChatDynamicUi({ dirtyEntryIds, timelineChanged });
+    refreshChatDynamicUi({ timelineChanged });
     scrollTimelineToBottomIfFollowingLatest();
   });
 }
@@ -5341,7 +5315,7 @@ function scrollTimelineToBottomIfFollowingLatest() {
   if (!el) return;
   el.scrollTop = el.scrollHeight;
   const sid = state.sessionId;
-  requestAnimationFrame(() => { if (state.sessionId === sid && document.querySelector('#timeline') === el && ok()) el.scrollTop = el.scrollHeight; });
+  followFrame(() => { if (state.sessionId === sid && document.querySelector('#timeline') === el && ok()) el.scrollTop = el.scrollHeight; }, sid);
 }
 
 async function onLoginSubmit(event) {
@@ -5364,7 +5338,7 @@ async function onLoginSubmit(event) {
       return;
     }
     localStorage.setItem(TOKEN_KEY, payload.token);
-    state.token = payload.token;
+    cacheOwner = state.token = payload.token;
     state.authSession = payload.session || createCachedAuthSession();
     state.sessionsLoading = true;
     state.sessionsLoadingScope = currentSessionScope();
@@ -5797,7 +5771,7 @@ async function selectSession(sessionId) {
     if (firstHistory) {
       if (!installVerifiedHistoryPage(session, payload.timelinePage, { initial: true, fullHistory: isReadOnlySession(session) })) {
         if (isReadOnlySession(session)) restoreTimelineForSession(session, { fullHistory: true });
-        else hydrateCurrentTimelineFromSession(session);
+        else hydrateCurrentTimelineFromSession(session, { save: false });
       }
       historyApplied = true;
       saveCurrentTimeline({ validatedSession: session });
@@ -7051,6 +7025,8 @@ async function applyTurnStreamControl(payload, turnId, activeStreamController, {
     return false;
   }
   const replayViewport = captureTimelineViewport();
+  const sessions = state.sessions, activity = sessionActivityState(state.currentSession);
+  projectionRevision++;
   if (state.currentSession) state.currentSession.turnActivity = null;
   OBSERVATION_RECOVERY.invalidate();
   const snapshotEvents = Array.isArray(payload.events)
@@ -7094,13 +7070,15 @@ async function applyTurnStreamControl(payload, turnId, activeStreamController, {
     state.lastTurnEventSequence = throughSequence;
   }
   if (snapshotComplete) OBSERVATION_RECOVERY.confirmed();
-  saveCurrentTimeline();
-  persistSessionsCache();
-  refreshVisibleSessionCards();
+  // The viewport above is restored (and remembered) after publication.
+  const coalesce = state.pendingTurn;
+  saveCurrentTimeline({ coalesce, reading: false });
+  persistSessionsCache({ coalesce });
+  if (!sameItemReferences(sessions, state.sessions) || activity !== sessionActivityState(state.currentSession)) refreshVisibleSessionCards();
   refreshChatDynamicUi();
   restoreTimelineViewport(replayViewport);
   if ((!snapshotComplete || generationChanged) && !alreadyHydrated) {
-    void recoverTurnProjectionAfterStreamReset(turnId, activeStreamController, { generationChanged });
+    void recoverTurnProjectionAfterStreamReset(turnId, generationChanged);
   }
   return true;
 }
@@ -7157,9 +7135,9 @@ function snapshotTimelineEntryId(event) {
   return '';
 }
 
-async function recoverTurnProjectionAfterStreamReset(turnId, activeStreamController, { generationChanged = false } = {}) {
+async function recoverTurnProjectionAfterStreamReset(turnId, generationChanged) {
   const owner = recoveryOwnerKey();
-  const sessionId = state.sessionId;
+  const revision = projectionRevision;
   if (shouldRestrictCurrentTurnEvents()) {
     state.timeline = sanitizeRestrictedTimelineEntries(state.timeline, state.currentSession);
     state.sessionHistoryItems = sanitizeRestrictedTimelineEntries(state.sessionHistoryItems, state.currentSession);
@@ -7170,18 +7148,11 @@ async function recoverTurnProjectionAfterStreamReset(turnId, activeStreamControl
     }
     enforceCurrentWorkDetailsAccess();
   }
-  const backup = {
-    timeline: state.timeline.map((item) => ({ ...item })),
-    batches: new Map(state.batches),
-    approvals: new Map(state.approvals),
-    terminal: state.terminalTurnIds.has(turnId),
-  };
+  const backup = generationChanged ? null : state.timeline.map(item => ({ ...item }));
   const session = await reconcileCurrentSessionInBackground({ forceDetail: true });
-  if (!session || owner !== recoveryOwnerKey() || state.sessionId !== sessionId || state.turnId !== turnId) {
-    return;
-  }
+  if (!session || owner !== recoveryOwnerKey() || revision !== projectionRevision || state.turnId !== turnId) return;
   OBSERVATION_RECOVERY.confirmed();
-  if (!generationChanged) mergeIncompleteTurnAssistantProjection(turnId, backup.timeline);
+  if (backup) mergeIncompleteTurnAssistantProjection(turnId, backup);
   state.lastTurnEventAt = Date.now();
   if (state.turnId === turnId && state.pendingTurn) {
     state.streamWasBackgrounded = false;
@@ -7257,8 +7228,10 @@ function mergeIncompleteTurnAssistantProjection(turnId, backupTimeline) {
     if (identity) indexes.set(identity, insertionIndex);
     inserted = true;
   }
-  if (inserted) invalidateTimelineIndexes();
-  saveCurrentTimeline();
+  if (inserted) {
+    invalidateTimelineIndexes();
+    saveCurrentTimeline({ coalesce: true });
+  }
 }
 
 function timelineReplayMergeIdentity(item) {
@@ -7536,7 +7509,7 @@ function applyTurnEvent(event, assistantEntry, { deferPresentation = false } = {
     }
     timelineRevision += 1;
     if (deferPresentation) return assistantEntry;
-    if (event.type === 'turn.activity' && (state.view === 'chat' || state.view === 'sessions' && isDesktopLayout())) scheduleChatDynamicUiRefresh('', false);
+    if (event.type === 'turn.activity' && (state.view === 'chat' || state.view === 'sessions' && isDesktopLayout())) scheduleChatDynamicUiRefresh(false);
     else render();
     return assistantEntry;
   }
@@ -7699,21 +7672,18 @@ function applyTurnEvent(event, assistantEntry, { deferPresentation = false } = {
   // Snapshot replay applies every event in order but publishes one projection.
   // Rendering and serializing complete histories once per replayed message
   // causes visible catch-up and quadratic temporary allocation.
-  if (deferPresentation) return assistantEntry;
+  if (deferPresentation || event.timelineRecoveryRequired) return assistantEntry;
+  const coalesce = event.type !== 'turn.completed' && event.type !== 'turn.failed';
   if (sessionActivityChanged) {
-    persistSessionsCache();
+    persistSessionsCache({ coalesce });
     refreshVisibleSessionCards();
   }
-  const shouldCoalesceDynamicUpdate = event.type.startsWith('assistant.') || event.type.startsWith('batch.');
-  if (shouldCoalesceDynamicUpdate) {
+  const assistantChanged = event.type.startsWith('assistant.');
+  if (assistantChanged || event.type.startsWith('batch.')) {
     scheduleCurrentTimelineSave();
+    scheduleChatDynamicUiRefresh(assistantChanged);
   } else {
-    saveCurrentTimeline();
-  }
-  if (shouldCoalesceDynamicUpdate) {
-    const assistantChanged = event.type.startsWith('assistant.');
-    scheduleChatDynamicUiRefresh(assistantChanged ? assistantEntry?.id || '' : '', assistantChanged);
-  } else {
+    saveCurrentTimeline({ coalesce });
     refreshChatDynamicUi();
     scrollTimelineToBottomIfFollowingLatest();
   }
@@ -7760,12 +7730,17 @@ function upsertAssistantProjection(event, { final = false } = {}) {
     event.timelineRecoveryRequired = true;
     state.timelineProjectionComplete = false;
     state.lastTurnEventSequence = null;
-    scheduleTimelineGapRecovery(turnId);
+    scheduleTimelineGapRecovery(turnId, event.timeline);
     return current;
   }
-  if (event.timeline && timelineGapRecovery.owner === recoveryOwnerKey() && (!timelineGapRecovery.turnId || timelineGapRecovery.turnId === turnId)) {
-    timelineGapRecovery.failures = 0;
-    timelineGapRecovery.after = 0;
+  // A reconnect may replay a valid prefix before hitting the very same gap.
+  // Only an accepted version covering that message can retire its retry.
+  const gap = timelineGapRecovery;
+  if (gap && gap.owner === recoveryOwnerKey() && gap.turnId === turnId
+    && event.timeline?.id === gap.id && event.timeline.generation === gap.generation && event.timeline.version >= gap.version) {
+    clearNetworkTimer(gap.timer);
+    gap.timer = null;
+    gap.failures = 0;
   }
   const hasDeltaContract = Object.prototype.hasOwnProperty.call(event || {}, 'delta')
     || typeof event?.eventType === 'string';
@@ -8665,7 +8640,7 @@ function handleComposerRefresh(resource = '') {
   return refreshCurrentView({ sessionOnly: true, resource });
 }
 
-function hydrateCurrentTimelineFromSession(session, { forceAuthoritative = false } = {}) {
+function hydrateCurrentTimelineFromSession(session, { forceAuthoritative = false, save = true } = {}) {
   state.timeline = restoreLatestSubmissionRows(state.timeline);
   const fullHistory = TIMELINE_SYNC.reconcileMessages(
     state.timeline, fullHydratedTimelineFromSession(session), session.timelineCheckpoint || null,
@@ -8676,7 +8651,7 @@ function hydrateCurrentTimelineFromSession(session, { forceAuthoritative = false
     state.timeline = pending.map(item => ({ ...item }));
     setSessionHistoryWindow(pending, 0);
     state.timelineProjectionComplete = true;
-    saveCurrentTimeline();
+    if (save) saveCurrentTimeline({ coalesce: true });
     return true;
   }
   syncTerminalTurnIdsFromSession(session);
@@ -8723,7 +8698,7 @@ function hydrateCurrentTimelineFromSession(session, { forceAuthoritative = false
   state.timeline = dedupeTimelineProjectionEntries(
     mergeAuthoritativeTimelineAuxiliaryEntries(authoritative, state.timeline),
   );
-  saveCurrentTimeline();
+  if (save) saveCurrentTimeline({ coalesce: true });
   return true;
 }
 
@@ -8841,7 +8816,7 @@ function sameHydratedTimelineMessage(current, next) {
     || current.turnId !== next.turnId || current.itemId !== next.itemId || current.projectionKey !== next.projectionKey
     || current.clientMessageId !== next.clientMessageId || current.historyAnchorId !== next.historyAnchorId
     || current.submissionId !== next.submissionId || current.deliveryLabel !== next.deliveryLabel
-    || !sameTimelineItems(current.timeline?.aliases || [], next.timeline?.aliases || [])
+    || !sameItemReferences(current.timeline?.aliases || [], next.timeline?.aliases || [])
     // Cached bodies may have been clipped even at the same canonical version.
     || (current.text || '') !== (next.text || '')) return false;
   if (current.attachments === next.attachments) return true;
@@ -9045,7 +9020,7 @@ function surfaceRuntimeTurnErrorFromSession(session, turn) {
   const message = runtimeTurnErrorMessage(turn);
   if (state.view === 'chat' && state.sessionId === session?.id) {
     surfaceTimelineError(turn?.id || `session_${session?.id || 'unknown'}_failed`, message);
-    saveCurrentTimeline();
+    saveCurrentTimeline({ coalesce: true });
   }
   return message;
 }
@@ -9429,18 +9404,18 @@ function loadSessionsCacheScopes() {
   }
 }
 
-function persistSessionsCache() {
+function persistSessionsCache(options) {
+  return sessionsWriter.write(options);
+}
+
+function serializeSessionsCache() {
   const scopes = Object.fromEntries(Object.entries(state.sessionsByScope).map(([scope, rows]) => [
     scope, rows.slice(0, SESSION_PAGINATION_API.MAX_WINDOW_SIZE)
       .filter((session) => sessionBelongsToScope(session, scope)).map(serializeSessionSummaryForCache).filter(Boolean),
   ]));
   const queryKeys = { ...state.sessionsQueryByScope };
   const stats = { ...state.sessionListStatsByScope };
-  try {
-    localStorage.setItem(SESSIONS_CACHE_KEY, JSON.stringify({ scopes, queryKeys, stats, savedAt: Date.now() }));
-  } catch (error) {
-    console.warn('[codex-web] sessions cache persist failed', error);
-  }
+  return JSON.stringify({ savedAt: Date.now(), scopes, queryKeys, stats });
 }
 
 function serializeSessionSummaryForCache(session) {
@@ -9579,7 +9554,7 @@ function upsertSession(session) {
   } else if (!canViewWorkDetailsForSession(normalized) && sanitizeCachedWorkDetailsForSession(normalized.id, normalized)) {
     persistTimelineCache();
   }
-  persistSessionsCache();
+  persistSessionsCache({ coalesce: true });
 }
 
 function applySessionArchiveOverride(session) {
@@ -9684,8 +9659,11 @@ function sessionSummaryOnly(session) {
   return summary;
 }
 
-function saveCurrentTimeline({ requireDurable = false, reading = true, validatedSession = null } = {}) {
-  if (reading) { SESSION_READING.remember(); SESSION_READING.flush(); }
+function saveCurrentTimeline({ requireDurable = false, reading = true, validatedSession = null, coalesce = false } = {}) {
+  if (reading) {
+    SESSION_READING.remember();
+    if (!coalesce || requireDurable) SESSION_READING.flush();
+  }
   pruneRetainedWork();
   clearScheduledTimelineSave();
   if (!state.sessionId) {
@@ -9705,7 +9683,7 @@ function saveCurrentTimeline({ requireDurable = false, reading = true, validated
   const streamCursor = contentComplete ? streamCursorForCache(previousCursor) : null;
   if (!timeline.length && !state.batches.size && !state.approvals.size && !streamCursor) {
     state.timelineCache.delete(state.sessionId);
-    return persistTimelineCacheCheckpoint({ requireDurable });
+    return persistTimelineCacheCheckpoint({ requireDurable, coalesce });
   }
   const historySnapshot = takeHistoryCacheSnapshot({ history: state.sessionHistoryItems, previous,
     session: state.currentSession, authoritative: hasAuthoritativeSessionHistory(state.currentSession),
@@ -9723,10 +9701,11 @@ function saveCurrentTimeline({ requireDurable = false, reading = true, validated
     approvals: takeWorkCacheSnapshot(state.approvals, workContentRevision),
     ...(streamCursor ? { streamCursor } : {}),
   });
-  const persisted = persistTimelineCacheCheckpoint({ requireDurable });
-  if (persisted) for (const entry of globalThis.CodexWebSubmissionDelivery.persistedReceipts(
+  const receipts = globalThis.CodexWebSubmissionDelivery.persistedReceipts(
     detachedSessionSubmissions(), timeline, historySnapshot.history, submissionTimelineItem,
-  )) {
+  );
+  const persisted = persistTimelineCacheCheckpoint({ requireDurable, coalesce: coalesce && !receipts.length });
+  if (persisted) for (const entry of receipts) {
     try { removeSubmissionOutboxEntry(entry.id); } catch { /* Keep the durable receipt. */ }
   }
   return persisted;
@@ -9742,7 +9721,7 @@ function streamCursorForCache(previousCursor = null) {
       epoch: String(state.lastTurnEventEpoch || '').trim(),
     };
   }
-  return normalizeStreamCursor(previousCursor);
+  return hasTimelineGap(turnId) ? null : normalizeStreamCursor(previousCursor);
 }
 
 function normalizeStreamCursor(cursor) {
@@ -9760,7 +9739,7 @@ function normalizeStreamCursor(cursor) {
 
 function restoreTurnEventCursor(sessionId, turnId, { onlyIfUnset = false } = {}) {
   const normalizedTurnId = String(turnId || '').trim();
-  if (!sessionId || !normalizedTurnId) {
+  if (!sessionId || !normalizedTurnId || hasTimelineGap(normalizedTurnId)) {
     return false;
   }
   if (onlyIfUnset && (state.lastTurnEventSequence != null || state.lastTurnEventEpoch)) {
@@ -9782,8 +9761,8 @@ function scheduleCurrentTimelineSave() {
   }
   timelinePersistTimer = setTimeout(() => {
     timelinePersistTimer = null;
-    saveCurrentTimeline({ reading: false });
-  }, TIMELINE_PERSIST_DEBOUNCE_MS);
+    saveCurrentTimeline({ reading: false, coalesce: true });
+  }, checkpointInterval);
 }
 
 function clearScheduledTimelineSave() {
@@ -9795,11 +9774,9 @@ function clearScheduledTimelineSave() {
 }
 
 function flushScheduledTimelineSave() {
-  if (!timelinePersistTimer) {
-    return;
-  }
-  clearScheduledTimelineSave();
-  saveCurrentTimeline();
+  if (timelinePersistTimer) saveCurrentTimeline();
+  timelineWriter.flush();
+  sessionsWriter.flush();
 }
 
 function restoreTimelineForSession(session, options = {}) {
@@ -9885,22 +9862,6 @@ function sessionRevision(session) {
   return Math.max(Number(session?.updatedAt) || 0, Number(session?.lastInputAt) || 0);
 }
 
-function markTimelineCacheValidated(session) {
-  if (!session?.id || state.workDetailsPolicyPendingSessionId === session.id) {
-    return;
-  }
-  const cached = state.timelineCache.get(session.id);
-  if (!cached?.timeline?.length) {
-    return;
-  }
-  state.timelineCache.set(session.id, {
-    ...cached,
-    validatedAt: Date.now(),
-    sessionUpdatedAt: sessionRevision(session),
-  });
-  persistTimelineCache();
-}
-
 function loadTimelineCache() {
   const cache = new Map();
   try {
@@ -9934,7 +9895,7 @@ function persistTimelineCache() {
   return persistTimelineCacheCheckpoint();
 }
 
-function persistTimelineCacheCheckpoint({ requireDurable = false } = {}) {
+function persistTimelineCacheCheckpoint(options) {
   const cache = state.timelineCache;
   const entries = [...cache]
     .filter(([id, value]) => id && value)
@@ -9942,14 +9903,7 @@ function persistTimelineCacheCheckpoint({ requireDurable = false } = {}) {
     .slice(0, MAX_TIMELINE_CACHE_SESSIONS);
   cache.clear();
   for (const [id, value] of entries) cache.set(id, value);
-  try {
-    localStorage.setItem(TIMELINE_CACHE_KEY, serializeTimelineCache(cache, TIMELINE_CACHE_VERSION));
-  } catch (error) {
-    console.warn('[codex-web] timeline cache persist failed', error);
-    if (requireDurable) throw error;
-    return false;
-  }
-  return true;
+  return timelineWriter.write(options);
 }
 
 function loadSubmissionOutbox() {
@@ -10474,7 +10428,7 @@ function publishVerifiedHistory(session, start = 0, readCheckpoint = session.tim
   const pending = pendingTimelineMessagesMissingFromHistory(items, restoreLatestSubmissionRows(live, authority), { authoritative: true });
   const prior = previous.filter(item => !authoritativeHistoryRows.has(item) || !isPersistentTimelineFailure(item));
   const next = dedupeTimelineProjectionEntries(mergeAuthoritativeTimelineAuxiliaryEntries([...authority, ...pending], prior, true), { shareRecords: true });
-  if (!sameTimelineItems(previous, next)) state.timeline = next;
+  if (!sameItemReferences(previous, next)) state.timeline = next;
   state.timelineProjectionComplete = true;
 }
 
@@ -12271,7 +12225,7 @@ async function recoverActiveTurnIfStreamUnhealthyOnce({
   if (document.visibilityState === 'hidden') {
     return null;
   }
-  if (!forceReconnect && streamReconnectTimer) return null;
+  if (waitingForTimelineGap() || !forceReconnect && streamReconnectTimer) return null;
   const shouldReconnect = state.pendingTurn
     && state.turnId
     && (forceReconnect || !isTurnStreamHealthy());
@@ -12287,7 +12241,7 @@ async function recoverActiveTurnIfStreamUnhealthyOnce({
     : null;
   if (owner !== recoveryOwnerKey()) return null;
   chatTimelineForegroundSnapshot = null;
-  if (state.pendingTurn && state.turnId && !isTurnStreamHealthy()) {
+  if (state.pendingTurn && state.turnId && !isTurnStreamHealthy() && !waitingForTimelineGap()) {
     connectActiveTurnStream({ forceReconnect: true });
   }
   return session;
@@ -12399,36 +12353,48 @@ function clearNetworkTimer(timer) {
 }
 
 function clearTimelineGapRecovery() {
-  clearNetworkTimer(timelineGapRecovery.timer);
-  timelineGapRecovery = { owner: '', turnId: '', failures: 0, after: 0, pending: false, timer: null };
+  clearNetworkTimer(timelineGapRecovery?.timer);
+  timelineGapRecovery = null;
 }
 
-function scheduleTimelineGapRecovery(turnId = state.turnId) {
+function hasTimelineGap(turnId) {
+  const gap = timelineGapRecovery;
+  return gap && gap.turnId === turnId && (gap.failures || gap.timer != null);
+}
+
+function waitingForTimelineGap() {
+  const gap = timelineGapRecovery;
+  return gap && gap.turnId === state.turnId && (gap.pending || gap.timer != null);
+}
+
+function scheduleTimelineGapRecovery(turnId, { id, generation, version }) {
   const owner = recoveryOwnerKey();
-  const id = String(turnId || '');
-  if (timelineGapRecovery.owner !== owner || timelineGapRecovery.turnId !== id) {
-    clearNetworkTimer(timelineGapRecovery.timer);
-    timelineGapRecovery = { owner, turnId: id, failures: 0, after: 0, pending: false, timer: null };
+  if (timelineGapRecovery?.owner !== owner || timelineGapRecovery.turnId !== turnId) {
+    clearTimelineGapRecovery();
+    timelineGapRecovery = { owner, turnId, failures: 0, after: 0 };
   }
-  if (timelineGapRecovery.pending || timelineGapRecovery.timer) return;
+  const gap = timelineGapRecovery;
+  if (gap.pending || gap.timer != null) return;
+  Object.assign(gap, { id, generation, version });
+  const current = () => timelineGapRecovery === gap && owner === recoveryOwnerKey() && state.turnId === turnId;
   const start = () => {
-    timelineGapRecovery.timer = null;
-    if (owner !== recoveryOwnerKey() || (id && state.turnId && state.turnId !== id)) return;
-    timelineGapRecovery.pending = true;
-    const attempt = ++timelineGapRecovery.failures;
-    timelineGapRecovery.after = Date.now() + Math.min(30000, 1000 * 2 ** Math.min(attempt - 1, 5));
-    void reconcileCurrentSessionInBackground({ forceDetail: true }).finally(() => {
-      if (timelineGapRecovery.owner === owner && timelineGapRecovery.turnId === id) timelineGapRecovery.pending = false;
-    }).then(() => {
-      if (owner === recoveryOwnerKey() && (!id || !state.turnId || state.turnId === id)) connectActiveTurnStream({ forceReconnect: true });
+    gap.timer = null;
+    if (!current()) return;
+    gap.pending = true;
+    if (Date.now() - gap.after > STREAM_RETRY_MAX_MS) gap.failures = 0;
+    gap.after = Date.now() + Math.min(STREAM_RETRY_MAX_MS, STREAM_RETRY_BASE_MS * 2 ** Math.min(gap.failures++, 5));
+    void reconcileCurrentSessionInBackground({ forceDetail: true }).then(() => {
+      gap.pending = false;
+      if (current() && (!state.streamAbortController || state.streamAbortController.signal.aborted)) connectActiveTurnStream({ forceReconnect: true });
     });
   };
-  const wait = timelineGapRecovery.after - Date.now();
-  if (wait > 0) timelineGapRecovery.timer = scheduleNetworkTimer(start, wait);
+  const wait = gap.after - Date.now();
+  if (wait > 0) gap.timer = scheduleNetworkTimer(start, wait);
   else start();
 }
 
 function stopStream({ preserveRetryState = false } = {}) {
+  projectionRevision++;
   if (!preserveRetryState) {
     cancelStreamReconnect();
     clearTimelineGapRecovery();

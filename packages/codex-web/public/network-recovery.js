@@ -83,13 +83,15 @@
   }
   function createTurnReplay(state, getOwner, turnId, controller, applyEvent) {
     const owner = getOwner();
-    let stoppedByReplay = false;
-    const isCurrent = () => owner === getOwner() && (!state.turnId || state.turnId === turnId)
+    let stoppedByReplay = false, missingBase = false;
+    const isCurrent = () => !missingBase && owner === getOwner() && (!state.turnId || state.turnId === turnId)
       && (state.streamAbortController === controller && !controller?.signal.aborted
         || stoppedByReplay && !state.streamAbortController);
     function visit(event) {
       const wasActive = controller && state.streamAbortController === controller && !controller.signal.aborted;
       applyEvent(event, null);
+      // A missing base invalidates the rest of a snapshot, including its cursor.
+      if (event.timelineRecoveryRequired) { missingBase = true; controller?.abort(); }
       // Only this replay's terminal event may stop its transport without making
       // it obsolete. Concurrent metadata calibration must still cancel replay.
       if (wasActive && ['turn.completed', 'turn.failed'].includes(event.type)

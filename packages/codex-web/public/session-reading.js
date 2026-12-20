@@ -2,6 +2,31 @@
 /** @typedef {{id: string, offset: number}} ReadingAnchor */
 /** @typedef {{sessionId: string, owner: string, revision: number, scrollTop: number, bottomOffset: number, shouldFollowLatest: boolean, anchors: ReadingAnchor[], updatedAt: number}} ReadingPosition */
 (function installSessionReading() {
+  // Hidden tabs can suspend animation frames indefinitely. Replace the work
+  // itself so a pending frame cannot retain every old snapshot or DOM node.
+  /** @param {(callback: () => void) => unknown} [frame] */
+  function latestFrame(frame = requestAnimationFrame) {
+    /** @type {(() => void) | null} */
+    let latest = null;
+    let owner = '', scheduled = '';
+    function run() {
+      // A callback scheduled before navigation must not scroll a new session.
+      if (scheduled !== owner) {
+        scheduled = owner;
+        frame(run);
+        return;
+      }
+      const next = latest;
+      latest = null;
+      next?.();
+    }
+    return (/** @type {() => void} */ next, scope = '') => {
+      const queued = latest !== null;
+      owner = scope;
+      latest = next;
+      if (!queued) { scheduled = scope; frame(run); }
+    };
+  }
   /** @param {{
    * getSessionId: () => string, getOwner: () => string,
    * getTimeline: () => HTMLElement | null,
@@ -21,7 +46,7 @@
     let timer = null;
     /** @type {ReadingPosition | null} */
     let pending = null;
-    const frame = options.frame || requestAnimationFrame;
+    const frame = latestFrame(options.frame);
     let cachedOwner = '', cachedRaw = '';
     /** @type {Record<string, ReadingPosition>} */
     let cachedPositions = {};
@@ -94,7 +119,7 @@
         // the entire layout immediately after writing scrollTop.
         remember({ ...snapshot, scrollTop: applied.top, updatedAt: Date.now() });
       };
-      apply(); frame(apply);
+      apply(); frame(apply, scope);
       return true;
     }
     /** @param {string} owner @returns {Record<string, ReadingPosition>} */
@@ -144,11 +169,11 @@
     }
     function clear() {
       if (timer) clearTimeout(timer);
-      timer = null; pending = null; revision++; restoration++;
+      timer = null; pending = applied = null; revision++; restoration++;
       cachedOwner = cachedRaw = ''; cachedPositions = {};
       try { options.storage.removeItem(`codexWebReading:${options.getOwner()}`); } catch { /* Logout must remain possible. */ }
     }
     return { capture, restore, input, scrolled, isCurrent, remember, flush, saved, clear };
   }
-  Object.assign(globalThis, { CodexWebSessionReading: { createController } });
+  Object.assign(globalThis, { CodexWebSessionReading: { createController, latestFrame } });
 }());

@@ -1,5 +1,59 @@
-// Pure timeline representation and bounded cache serialization.
+// Timeline representation, bounded cache serialization and publication.
 (function installTimelineModel() {
+  const checkpointInterval = 750, maxWriteDelay = 15000;
+  // Chromium sends the old and new values to storage observers. Bound the
+  // rate before encoding either cache, retaining only one timer per key.
+  function createCacheWriter(storage, key, serialize) {
+    let timer = null, after = 0;
+    function cancel() {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      after = 0;
+    }
+    function write({ coalesce = false, requireDurable = false } = {}) {
+      const wait = Math.min(maxWriteDelay, after - Date.now());
+      if (coalesce && !requireDurable && wait > 0) {
+        if (timer === null) {
+          const pending = setTimeout(() => { if (timer === pending) write(); }, wait);
+          timer = pending;
+        }
+        return false;
+      }
+      cancel();
+      try {
+        if (!storage.current()) {
+          if (requireDurable) throw new Error('Session changed');
+          return false;
+        }
+        const data = serialize();
+        // One checkpoint interval per 64 Ki UTF-16 code units. Do not restart
+        // the trailing timer when more updates arrive during continuous output.
+        after = Date.now() + Math.min(maxWriteDelay, checkpointInterval * Math.ceil(data.length / 65536));
+        const stored = storage.getItem(key);
+        // Only the first savedAt is incidental: the list timestamp or the
+        // newest entry in recency order. Keep validation, cursors and order.
+        if (stored !== data && !sameContent(stored, data)) {
+          storage.setItem(key, data);
+        }
+        return true;
+      } catch (error) {
+        console.warn('[codex-web] cache persist failed', key, error);
+        if (requireDurable) throw error;
+        return false;
+      }
+    }
+    return { write, cancel, flush() { if (timer !== null) write(); } };
+  }
+
+  function sameContent(a, b) {
+    if (!a || a.length !== b.length) return false;
+    const stamp = /"savedAt":\d+,/u;
+    const left = stamp.exec(a), right = stamp.exec(b);
+    if (!left || !right || left.index !== right.index || left[0].length !== right[0].length) return false;
+    const end = left.index + left[0].length;
+    return a.slice(0, left.index) === b.slice(0, left.index) && a.slice(end) === b.slice(end);
+  }
+
   function createDisplayIndex(items, isVisible, windowSize) {
     // Index only excluded rows. The window reads the selected rows directly
     // from the owning timeline and retains at most one window of references.
@@ -696,5 +750,5 @@ function normalizeSessionTimelineItem(item) {
 
     return { pruneWorkMaps, serializeTimelineCache, deserializeTimelineCacheEntry, takeTimelineCacheSnapshot, takeHistoryCacheSnapshot, takeWorkCacheSnapshot, historyCacheBounds, restoredHistoryFields, isCacheMapPair, sanitizeCacheValue, cloneTimelineItem, fullHydratedTimelineFromSession, markKnownFinalTimelineEntries, canonicalizeStoredTimelineEntries, threadTimelineItemId, historicalAssistantProjectionPhase, timelineTurnId, timelineProjectionIdentity, dedupeTimelineProjectionEntries, timelineSemanticProjectionKey, timelineEntriesAreTransientDuplicates, preferredTimelineDuplicate, normalizeSessionTimeline, normalizeSessionTimelineItem };
   }
-  globalThis.CodexWebTimelineModel = { createDisplayIndex, createModel };
+  globalThis.CodexWebTimelineModel = { createDisplayIndex, createModel, createCacheWriter, checkpointInterval };
 }());

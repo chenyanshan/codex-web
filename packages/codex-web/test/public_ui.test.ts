@@ -7750,7 +7750,8 @@ test('older timeline scroll restoration ignores a session selected before its an
   ];
   api.state.sessionHistoryItems = [...api.state.timeline];
   api.render();
-  frames.length = 0;
+  // Finish the initial frame, including any coalesced viewport correction.
+  for (const frame of frames.splice(0)) frame();
 
   assert.equal(await api.loadOlderSessionTimelinePage(), true);
   const oldSessionScrollRestore = frames.at(-1);
@@ -12739,6 +12740,194 @@ test('timeline cache bounds persisted batches and approvals', async () => {
   assert.ok(entry.approvals.length <= api.MAX_TIMELINE_CACHE_MAP_ITEMS);
   assert.ok(entry.batches.every(([, item]) => item.summary.output.length <= api.MAX_TIMELINE_SUMMARY_TEXT));
   assert.ok(entry.approvals.every(([, item]) => item.summary.command.length <= api.MAX_TIMELINE_SUMMARY_TEXT));
+});
+
+async function largeCacheHarness() {
+  const writes = { codexWebTimelineCache: 0, codexWebSessionsCache: 0 };
+  const timers = new Map<number, { run: () => void; delay: number }>();
+  let id = 0;
+  const harness = await loadAppHarness({
+    storage: { codexWebToken: 'token' },
+    Date: class extends Date {},
+    setTimeout(run, delay) { timers.set(++id, { run, delay }); return id; },
+    clearTimeout(timer) { timers.delete(timer); },
+    onLocalStorageSetItem(key) { if (Object.hasOwn(writes, key)) writes[key]++; },
+  });
+  const { api, context } = harness;
+  const session = { id: 'busy', title: 'Work', activeTurnId: 'turn', activityState: 'running' };
+  const sessions = [session, ...Array.from({ length: 29 }, (_, i) => ({ id: `s_${i}`, lastUserInput: '会话'.repeat(9200) }))];
+  const history = Array.from({ length: 46 }, (_, i) => ({
+    id: `row_${i}`, kind: 'message', role: 'user', text: '内容'.repeat(5850) + i,
+  }));
+  const controller = new AbortController();
+  Object.assign(api.state, { token: 'token', authSession: { id: 'auth', principal: { mode: 'single' } },
+    sessions, sessionId: session.id, currentSession: { ...session }, sessionHistoryItems: history,
+    turnId: 'turn', pendingTurn: true, streamAbortController: controller, streamIncludesWorkDetails: true });
+  api.state.sessionsByScope.all = sessions.slice();
+  timers.clear();
+  vm.runInContext(`
+    let now = 100000;
+    Date.now = () => now++;
+    const stringify = JSON.stringify;
+    globalThis.largeEncodes = 0;
+    JSON.stringify = (value, ...args) => {
+      if (value?.scopes || value?.sessionId && Array.isArray(value.timeline)) largeEncodes++;
+      return stringify(value, ...args);
+    };
+  `, context);
+  async function replay(sequence: number) {
+    const event = { type: 'assistant.final', turnId: 'turn', itemId: 'body', text: `Reply ${sequence}`, sequence };
+    await api.applyTurnStreamControl({ type: 'stream.reset', epoch: 'epoch',
+      snapshot: { complete: true, throughSequence: sequence, events: [event] } }, 'turn', controller);
+  }
+  return { ...harness, writes, timers, replay };
+}
+
+test('repeated resets coalesce large storage writes before encoding and flush only the latest content on hide', async () => {
+  const { api, context, writes, storage, replay, timers } = await largeCacheHarness();
+  await replay(1);
+  for (const key of Object.keys(writes)) assert.ok(storage.get(key).length > 524288);
+  for (let i = 2; i <= 20; i++) {
+    api.upsertSession({ id: 'busy', title: `Revision ${i}` });
+    await replay(i);
+  }
+  assert.equal(api.state.lastTurnEventSequence, 20);
+  assert.equal(api.state.timelineCache.get('busy').timeline.at(-1).text, 'Reply 20');
+  assert.deepEqual(writes, { codexWebTimelineCache: 1, codexWebSessionsCache: 1 });
+  assert.equal(context.largeEncodes, 2);
+  assert.ok(timers.size <= 2, 'one pending timer per cache');
+  context.document.visibilityState = 'hidden';
+  context.onVisibilityChange();
+  const entry = JSON.parse(storage.get('codexWebTimelineCache')).entries[0];
+  assert.equal(entry.streamCursor.sequence, 20);
+  assert.equal(entry.history.length, 46);
+  assert.equal(entry.timeline.at(-1).text, 'Reply 20');
+  assert.equal(JSON.parse(storage.get('codexWebSessionsCache')).scopes.all.find(s => s.id === 'busy').title, 'Revision 20');
+  assert.deepEqual(writes, { codexWebTimelineCache: 2, codexWebSessionsCache: 2 });
+  assert.equal(timers.size, 0);
+});
+
+test('replaying identical large caches after the write interval does not publish timestamp-only changes', async () => {
+  const { context, writes, replay, timers } = await largeCacheHarness();
+  for (let i = 0; i < 4; i++) {
+    vm.runInContext('now += 60000', context);
+    await replay(42);
+  }
+  assert.deepEqual(writes, { codexWebTimelineCache: 1, codexWebSessionsCache: 1 });
+  assert.equal(timers.size, 0);
+});
+
+test('large cache trailing timers publish the latest state without a visibility change', async () => {
+  const { api, context, storage, replay, timers, writes } = await largeCacheHarness();
+  await replay(1);
+  for (let i = 2; i <= 10; i++) {
+    api.upsertSession({ id: 'busy', title: `Current ${i}` });
+    await replay(i);
+  }
+  assert.equal(timers.size, 2);
+  vm.runInContext('now += 15000', context);
+  for (const [id, timer] of timers) {
+    assert.ok(timer.delay > 0 && timer.delay <= 15000);
+    timers.delete(id);
+    timer.run();
+  }
+  assert.deepEqual(writes, { codexWebTimelineCache: 2, codexWebSessionsCache: 2 });
+  assert.equal(JSON.parse(storage.get('codexWebTimelineCache')).entries[0].streamCursor.sequence, 10);
+  assert.equal(JSON.parse(storage.get('codexWebSessionsCache')).scopes.all.find(s => s.id === 'busy').title, 'Current 10');
+});
+
+test('a burst below 64 Ki characters is still rate limited and a terminal event publishes immediately', async () => {
+  const { api, writes, storage, replay, timers } = await largeCacheHarness();
+  api.state.sessionHistoryItems = [];
+  api.state.sessionsByScope.all = api.state.sessions = [api.state.currentSession];
+  for (let i = 1; i <= 12; i++) await replay(i);
+  assert.deepEqual(writes, { codexWebTimelineCache: 1, codexWebSessionsCache: 1 });
+  assert.equal(timers.size, 2);
+  api.applyTurnEvent({ type: 'turn.failed', turnId: 'turn', message: 'Terminal error' }, null);
+  assert.ok(storage.get('codexWebTimelineCache').includes('Reply 12'));
+  assert.ok(storage.get('codexWebTimelineCache').includes('Terminal error'));
+  assert.equal(JSON.parse(storage.get('codexWebSessionsCache')).scopes.all[0].activityState, 'failed');
+  assert.deepEqual(writes, { codexWebTimelineCache: 2, codexWebSessionsCache: 2 });
+});
+
+test('pending cache writes cannot overwrite another tab after the device token changes', async () => {
+  const { context, storage, replay, timers, writes } = await largeCacheHarness();
+  await replay(1);
+  await replay(2);
+  assert.equal(timers.size, 2);
+  storage.set('codexWebToken', 'next-user');
+  for (const key of Object.keys(writes)) storage.set(key, 'other user');
+  // The storage event can arrive after a queued timer or pagehide.
+  vm.runInContext('flushScheduledTimelineSave()', context);
+  for (const timer of [...timers.values()]) timer.run();
+  for (const key of Object.keys(writes)) assert.equal(storage.get(key), 'other user');
+});
+
+test('revoking work details sanitizes a large pending checkpoint immediately and stale timers cannot restore it', async () => {
+  const { api, context, storage, replay, timers } = await largeCacheHarness();
+  await replay(1);
+  api.applyTurnEvent({ type: 'batch.started', batchId: 'work', turnId: 'turn', kind: 'command', title: 'PRIVATE_WORK' }, null);
+  api.saveCurrentTimeline();
+  assert.ok(storage.get('codexWebTimelineCache').includes('PRIVATE_WORK'));
+  api.state.timeline = [...api.state.timeline, { id: 'new', kind: 'message', role: 'user', text: 'New input' }];
+  api.saveCurrentTimeline({ coalesce: true });
+  const stale = [...timers.values()];
+  assert.ok(stale.length > 0);
+  api.state.authSession.principal = { userId: 'member', isAdmin: false, mode: 'multi' };
+  api.state.currentSession.canViewWorkDetails = false;
+  api.state.streamAbortController = null;
+  vm.runInContext('enforceCurrentWorkDetailsAccess()', context);
+  const redacted = storage.get('codexWebTimelineCache');
+  assert.equal(redacted.includes('PRIVATE_WORK'), false);
+  assert.ok(redacted.includes('New input'));
+  for (const timer of stale) timer.run();
+  assert.equal(storage.get('codexWebTimelineCache') === redacted, true);
+});
+
+test('a navigation checkpoint drains the old timeline, and its timer cannot overwrite a new session', async () => {
+  const { api, storage, replay, timers } = await largeCacheHarness();
+  await replay(1);
+  await replay(2);
+  const stale = [...timers.values()];
+  assert.equal(stale.length, 2);
+  api.saveCurrentTimeline();
+  Object.assign(api.state, { sessionId: 'next', currentSession: { id: 'next' }, sessionHistoryItems: [],
+    timeline: [{ id: 'note', kind: 'message', role: 'user', text: 'Next conversation' }],
+    turnId: null, pendingTurn: false, lastTurnEventSequence: null });
+  api.saveCurrentTimeline();
+  for (const timer of stale) timer.run();
+  const [current, old] = JSON.parse(storage.get('codexWebTimelineCache')).entries;
+  assert.equal(current.sessionId, 'next');
+  assert.equal(current.timeline[0].text, 'Next conversation');
+  assert.equal(old.sessionId, 'busy');
+  assert.equal(old.timeline.at(-1).text, 'Reply 2');
+  assert.equal(old.streamCursor.sequence, 2);
+});
+
+test('large pending writes honor a durable checkpoint and never republish a logged-out identity', async () => {
+  const { api, context, writes, storage, replay, timers } = await largeCacheHarness();
+  await replay(1);
+  await replay(2);
+  assert.equal(writes.codexWebTimelineCache, 1);
+  const set = context.localStorage.setItem;
+  const quota = new Error('storage quota');
+  context.localStorage.setItem = (key, value) => {
+    if (key === 'codexWebTimelineCache') throw quota;
+    set(key, value);
+  };
+  assert.throws(() => api.saveCurrentTimeline({ requireDurable: true }), error => error === quota);
+  assert.equal(JSON.parse(storage.get('codexWebTimelineCache')).entries[0].streamCursor.sequence, 1);
+  context.localStorage.setItem = set;
+  assert.equal(api.saveCurrentTimeline({ requireDurable: true }), true);
+  assert.equal(JSON.parse(storage.get('codexWebTimelineCache')).entries[0].streamCursor.sequence, 2);
+  await replay(3);
+  const stale = [...timers.values()];
+  assert.ok(stale.length > 0);
+  api.setLoggedOut();
+  assert.equal(timers.size, 0);
+  for (const timer of stale) timer.run();
+  assert.equal(storage.has('codexWebTimelineCache'), false);
+  assert.equal(storage.has('codexWebSessionsCache'), false);
 });
 
 test('timeline cache reuses four unchanged entries across active checkpoint writes', async () => {
@@ -20223,6 +20412,31 @@ test('activity outside chat and question updates retain immediate rendering', as
   assert.ok(renders > 0, 'questions render immediately');
 });
 
+test('suspended animation frames bound composer, follow and dirty row work without dropping messages', async () => {
+  const frames: Function[] = [];
+  const { api, context } = await loadAppHarness({ requestAnimationFrame: callback => frames.push(callback) });
+  Object.assign(api.state, { sessionId: 'a', timelineShouldFollowLatest: true, turnId: 't', pendingTurn: true });
+  const timeline = { scrollTop: 0, scrollHeight: 400 };
+  let composer;
+  let measured = 0;
+  context.document.querySelector = selector => selector === '#timeline' ? timeline : selector === '.composer-wrap' ? composer : null;
+  const initial = frames.length;
+  for (let i = 0; i < 300; i++) {
+    composer = { getBoundingClientRect() { measured++; return { height: 100 + i }; } };
+    vm.runInContext('measureComposerOffset(); scrollTimelineToBottomIfFollowingLatest()', context);
+    api.applyTurnEvent({ type: 'assistant.final', turnId: 't', itemId: `item-${i}`, text: `Message ${i}` }, null);
+  }
+  assert.equal(api.state.timeline.length, 300);
+  assert.equal(frames.length - initial, 3);
+  assert.equal(vm.runInContext('visibleTimelineItems().length', context), 80);
+  timeline.scrollHeight = 800;
+  for (const frame of frames.splice(initial)) frame();
+  assert.equal(measured, 1);
+  assert.equal(timeline.scrollTop, 800);
+  assert.equal(vm.runInContext('visibleTimelineItems().at(-1).text', context), 'Message 299');
+  vm.runInContext('clearScheduledTimelineSave()', context);
+});
+
 for (const change of ['navigation', 'controller']) {
   test(`snapshot finalization rechecks ${change} after the last visitor microtask`, async () => {
     const { api } = await loadAppHarness({ requestAnimationFrame: () => 1 });
@@ -20736,6 +20950,98 @@ test('canonical timeline version gaps coalesce and back off instead of fanning o
   assert.equal(reconciles, 1, 'second immediate gap must wait for backoff timer');
   assert.ok(scheduledDelays.some(delay => delay >= 500), `expected backoff delay, got ${JSON.stringify(scheduledDelays)}`);
   vm.runInContext('stopStream()', context);
+});
+
+for (const transport of ['stream', 'session']) test(`a gapped snapshot from ${transport} cannot publish its throughSequence or resume from an old cache checkpoint`, async () => {
+  const turnId = 't_snapshot_gap';
+  const { api, context } = await loadAppHarness({
+    setTimeout: () => 1, clearTimeout() {},
+    fetch: async () => new Promise(() => {}),
+  });
+  const controller = transport === 'stream' ? new AbortController() : null;
+  Object.assign(api.state, { token: 'token', authSession: { principal: { mode: 'single' } },
+    sessionId: 's', currentSession: { id: 's', activeTurnId: turnId }, turnId, pendingTurn: true,
+    streamAbortController: controller, lastTurnEventSequence: 2 });
+  api.state.timelineCache.set('s', { checkpointComplete: true, streamCursor: { turnId, sequence: 2 } });
+  const event = { type: 'assistant.delta', turnId, itemId: 'm', delta: 'missing a prefix', sequence: 4,
+    timeline: { id: 'm', generation: 'g', position: 1, version: 3 } };
+  try {
+    const snapshot = { turnId, complete: true, throughSequence: 5, events: [event,
+      { type: 'assistant.final', turnId, itemId: 'later', text: 'later' }] };
+    const result = controller
+      ? await api.applyTurnStreamControl({ type: 'stream.reset', snapshot }, turnId, controller)
+      : await api.applySessionTurnSnapshot(snapshot, turnId);
+    assert.equal(result, false);
+    if (controller) assert.equal(controller.signal.aborted, true);
+    assert.equal(api.state.timelineProjectionComplete, false);
+    assert.equal(api.state.timeline.some(item => item.itemId === 'later'), false);
+    assert.equal(vm.runInContext('restoreTurnEventCursor("s", state.turnId, { onlyIfUnset: true })', context), false);
+    assert.equal(api.state.lastTurnEventSequence, null);
+    // A history-only calibration cannot re-validate an earlier stream cursor.
+    api.state.timelineProjectionComplete = true;
+    api.saveCurrentTimeline();
+    assert.equal(api.state.timelineCache.get('s')?.streamCursor, undefined);
+  } finally {
+    vm.runInContext('stopStream(); clearScheduledTimelineSave()', context);
+  }
+});
+
+test('a replayed assistant prefix before the same missing version cannot restart immediate gap recovery', async () => {
+  const turnId = 'turn_prefix';
+  const session = { id: 'session_prefix', activeTurnId: turnId, timelineCheckpoint: { generation: 'g', revision: 8 } };
+  const question = { id: 'q', kind: 'message', role: 'user', turnId, text: 'Keep this question' };
+  const timeline = { id: 'm', generation: 'g', position: 2, version: 1, revision: 2 };
+  const seed = { type: 'assistant.delta', eventType: 'delta', turnId, itemId: 'm', text: 'prefix', sequence: 2, timeline };
+  const gap = { type: 'assistant.delta', turnId, itemId: 'm', delta: ' suffix', sequence: 4,
+    deltaBaseVersion: 2, timeline: { ...timeline, version: 3, revision: 4 } };
+  const retries = new Map<number, { callback: () => void; delay: number }>();
+  let streams = 0, reads = 0, timerId = 0;
+  const { api, context } = await loadAppHarness({
+    Date: class extends Date {},
+    fetch: async path => {
+      if (path.includes('/events')) {
+        streams++;
+        // Bound the fixture even if a recovery regression starts a tight loop.
+        const frames = streams > 5 ? [] : [seed, gap];
+        return { ok: true, status: 200, body: new ReadableStream({ start(controller) {
+          for (const event of frames) controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+        } }) };
+      }
+      reads++;
+      return { ok: true, status: 200, json: async () => ({ session: { ...session, timeline: [question] } }) };
+    },
+  });
+  Object.assign(api.state, { token: 'token', authSession: { id: 'auth', principal: { mode: 'single' } },
+    sessionId: session.id, currentSession: { ...session }, view: 'chat', turnId, pendingTurn: true, timeline: [question] });
+  context.window.setTimeout = (callback, delay) => { retries.set(++timerId, { callback, delay }); return timerId; };
+  context.window.clearTimeout = id => retries.delete(id);
+  vm.runInContext('Date.now = () => 100000', context);
+  try {
+    await api.streamTurnEvents(turnId);
+    await flushMicrotasks();
+    assert.equal(streams, 2, 'one immediate attempt, then back off even after an HTTP 200 and valid prefix');
+    assert.equal(reads, 1);
+    assert.deepEqual([...retries.values()].map(item => item.delay), [1000]);
+    assert.equal(api.state.lastTurnEventSequence, null);
+    assert.equal(api.state.timeline.find(item => item.id === 'm').text, 'prefix');
+    await vm.runInContext('recoverActiveTurnAfterForeground()', context);
+    assert.equal(streams, 2, 'automatic focus recovery respects the gap retry deadline');
+    assert.equal(reads, 1);
+    const [timer, retry] = [...retries][0];
+    retries.delete(timer);
+    vm.runInContext('Date.now = () => 101000', context);
+    retry.callback();
+    await flushMicrotasks();
+    assert.equal(reads, 2);
+    assert.equal(streams, 3);
+    assert.deepEqual([...retries.values()].map(item => item.delay), [2000]);
+    api.applyTurnEvent({ ...seed, text: 'prefix repaired', timeline: { ...timeline, version: 2 } }, null);
+    api.applyTurnEvent({ ...gap }, null);
+    assert.equal(api.state.timeline.find(item => item.id === 'm').text, 'prefix repaired suffix');
+    assert.equal(retries.size, 0, 'a repaired version must cancel its pending retry');
+  } finally {
+    vm.runInContext('stopStream(); clearScheduledTimelineSave()', context);
+  }
 });
 
 test('SSE keepalive, duplicate sequence, and malformed frames do not reset exponential reconnect backoff', async () => {

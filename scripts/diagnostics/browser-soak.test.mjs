@@ -95,6 +95,7 @@ test('real fixture SSE reconciles terminal history, records an authenticated rea
     assert.equal(terminal.latestTurnStatus, 'completed');
     const completed = await readAnchor();
     assert.equal(completed.items[0].text, work.text);
+    assert.equal(completed.items[0].itemId, frames.at(-2).itemId);
     assert(completed.anchorFound);
     assert.deepEqual(fixture.terminalReads(), { status: 1, timeline: 1 });
     const markRead = (sessionId, turnId, authorize = true) => fetch(fixture.origin + `/api/sessions/${sessionId}/read`, {

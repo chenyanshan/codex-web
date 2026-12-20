@@ -43,6 +43,60 @@ async function live(page, itemId, text) {
   }, { turnId, itemId, text });
 }
 
+test('burst snapshots keep history and session cards mounted and publish one final large checkpoint to another tab', async ({ page, context }) => {
+  const items = Array.from({ length: 23 }, (_, i) => ({
+    ...message(`history_${i}`, '合成'.repeat(5850) + i, 'user'), turnId: `previous_${i}`,
+  }));
+  items.push(message('question', 'Remember this anchor', 'user'));
+  const list = [session, ...Array.from({ length: 28 }, (_, i) => ({
+    ...session, id: `previous_${i}`, lastUserInput: '摘要'.repeat(9340) + i,
+  }))];
+  await page.route(/\/api\/sessions(?:\?|$)/u, route => route.fulfill({ json: { items: list, directoryComplete: true } }));
+  await fixture(page, () => items);
+  await page.locator('#prompt-input').fill('Do not lose this draft');
+  const observer = await context.newPage();
+  await observer.goto('/healthz');
+  await observer.evaluate(() => {
+    localStorage.getItem('codexWebTimelineCache');
+    globalThis.changes = [];
+    addEventListener('storage', ({ key, newValue }) => {
+      if (key === 'codexWebTimelineCache' || key === 'codexWebSessionsCache') {
+        globalThis.changes.push([key, newValue.length]);
+      }
+    });
+  });
+  const result = await page.evaluate(async turnId => {
+    const { state, applyTurnStreamControl } = globalThis.__syncRecovery;
+    const controller = new AbortController();
+    Object.assign(state, { turnId, pendingTurn: true, streamAbortController: controller, streamIncludesWorkDetails: true });
+    const reset = sequence => applyTurnStreamControl({ type: 'stream.reset', snapshot: {
+      complete: true, throughSequence: sequence, events: [
+        { type: 'turn.started', turnId },
+        { type: 'assistant.final', turnId, itemId: 'reply', text: 'Revision ' + sequence, sequence },
+      ],
+    } }, turnId, controller);
+    await reset(1);
+    const nodes = [...document.querySelectorAll('#timeline .message-card.user, .desktop-session-list .session-card')];
+    for (let i = 2; i <= 16; i++) await reset(i);
+    const answer = document.querySelector('#timeline .message-card.assistant')?.textContent;
+    dispatchEvent(new Event('pagehide'));
+    const cached = JSON.parse(localStorage.getItem('codexWebTimelineCache')).entries.find(entry => entry.sessionId === state.sessionId);
+    return { count: nodes.length, retained: nodes.filter(node => node.isConnected).length, answer,
+      sequence: cached.streamCursor?.sequence, text: cached.timeline.at(-1).text };
+  }, turnId);
+  expect(result.count).toBeGreaterThanOrEqual(items.length);
+  expect(result.retained).toBe(result.count);
+  expect(result.answer).toContain('Revision 16');
+  expect(result.text).toBe('Revision 16');
+  expect(result.sequence).toBe(16);
+  await expect(page.locator('#prompt-input')).toHaveValue('Do not lose this draft');
+  await expect.poll(() => observer.evaluate(() => globalThis.changes.length)).toBe(2);
+  const changes = await observer.evaluate(() => globalThis.changes);
+  expect(changes.map(([key]) => key).sort()).toEqual(['codexWebSessionsCache', 'codexWebTimelineCache']);
+  expect(changes.every(([, size]) => size > 524288)).toBe(true);
+  await observer.close();
+});
+
 test('different assistant item IDs retain identical text through live output, history and reload', async ({ page }, info) => {
   const text = 'The same observation is independently valid twice.';
   let items = [message('question', 'Check repeated observations', 'user')];

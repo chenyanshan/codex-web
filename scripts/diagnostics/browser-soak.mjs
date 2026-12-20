@@ -314,8 +314,9 @@ async function run(options) {
       await selectSession(activeId);
       await waitFor(() => fixture.stats().streamOpen, 'active SSE', requireRunning);
       await page.locator('#timeline [data-timeline-id="soak_history_239"]').waitFor({ state: 'visible' });
-      const stopButton = page.locator('#visible-stop-button');
-      await stopButton.waitFor({ state: 'attached' });
+      // Desktop keeps the Stop button mounted and toggles its hidden attribute.
+      const stopButton = page.locator('#visible-stop-button:not([hidden])');
+      await stopButton.waitFor({ state: 'visible' });
 
       stage = `cycle-${cycle}-output`;
       for (const delta of work.parts) {
