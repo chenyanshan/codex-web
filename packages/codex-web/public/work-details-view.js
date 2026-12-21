@@ -1,4 +1,12 @@
 (function installWorkView(globalScope) {
+  Object.assign((globalScope.CodexWebOptionalCopy ||= {})['zh-CN'] ||= {}, {
+    Declined: '已拒绝',
+    'In progress': '进行中',
+    Added: '新增',
+    Deleted: '删除',
+    Modified: '修改',
+    'Exit {code}': '退出码 {code}',
+  });
   let numberFormatter;
   const PAGE_SIZE = 20;
   const CONTENT_PAGE_UNITS = 8 * 1024;

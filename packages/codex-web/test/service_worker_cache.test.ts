@@ -26,6 +26,8 @@ test('service worker caches only current versioned assets and leaves version pro
   await dispatchFetch(fetchListener, `https://codex.test/app.js?v=${buildId}`);
   await dispatchFetch(fetchListener, `https://codex.test/admin-data.js?v=${buildId}`);
   await dispatchFetch(fetchListener, `https://codex.test/message-preview.js?v=${buildId}`);
+  const replies = ['reply-actions.js', 'reply-actions.css', 'reply-image.js'].map(name => `https://codex.test/${name}?v=${buildId}`);
+  for (const asset of replies) await dispatchFetch(fetchListener, asset);
   await dispatchFetch(fetchListener, 'https://codex.test/app.js');
   await dispatchFetch(fetchListener, 'https://codex.test/app.js?version-check=1');
   await dispatchFetch(fetchListener, 'https://codex.test/version.json');
@@ -35,9 +37,10 @@ test('service worker caches only current versioned assets and leaves version pro
     `https://codex.test/app.js?v=${buildId}`,
     `https://codex.test/admin-data.js?v=${buildId}`,
     `https://codex.test/message-preview.js?v=${buildId}`,
+    ...replies,
     'https://codex.test/app.js',
   ]);
-  assert.deepEqual(cacheWrites, [`https://codex.test/app.js?v=${buildId}`, `https://codex.test/admin-data.js?v=${buildId}`, `https://codex.test/message-preview.js?v=${buildId}`]);
+  assert.deepEqual(cacheWrites, [`https://codex.test/app.js?v=${buildId}`, `https://codex.test/admin-data.js?v=${buildId}`, `https://codex.test/message-preview.js?v=${buildId}`, ...replies]);
 });
 
 test('service worker independently precaches only critical shell assets', async () => {
@@ -61,7 +64,7 @@ test('service worker independently precaches only critical shell assets', async 
   assert.ok(precached.includes(`/ui-copy.js?v=${buildId}`));
   assert.ok(precached.includes(`/attachment-utils.js?v=${buildId}`));
   assert.ok(precached.includes(`/markdown-renderer.js?v=${buildId}`));
-  for (const asset of ['admin-ui.js', 'admin-data.js', 'admin-editor.js', 'message-preview.js']) {
+  for (const asset of ['admin-ui.js', 'admin-data.js', 'admin-editor.js', 'message-preview.js', 'reply-actions.js', 'reply-actions.css', 'reply-image.js']) {
     assert.ok(!precached.includes(`/${asset}?v=${buildId}`), `optional ${asset} is cached on use`);
   }
   assert.ok(precached.includes(`/request-context.js?v=${buildId}`));

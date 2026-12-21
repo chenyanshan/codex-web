@@ -386,7 +386,6 @@
         dispose();
         active = createReader(id, isOwned);
         active.followTail = row.streaming === true;
-        context.readerChanged(id);
       }
       const viewport = { ...context.captureTimelineViewport(), shouldFollowLatest: false };
       const reader = active;
@@ -396,6 +395,7 @@
       reader.streaming = row.streaming === true && source?.lifecycle !== 'completed';
       reader.exact = true;
       if (!attachReader()) return false;
+      context.readerChanged(id);
       setFeedback(reader);
       drawReader(reader, { showPage: true, resetScroll: !refreshed });
       if (!refreshed) reader.page.focus({ preventScroll: true });
@@ -527,7 +527,11 @@
       attachReader();
     }
 
-    return { read, readSource, load, receiveLive, sync, disposeAll };
+    function exactText(item) {
+      return active?.exact && active.lastRow === item && isCurrentReader(active) ? active.text : '';
+    }
+
+    return { read, readSource, load, receiveLive, sync, disposeAll, exactText };
   }
   globalThis.CodexWebMessagePreview = { createRenderer, readPage, updateTail };
 }());

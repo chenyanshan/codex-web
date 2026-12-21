@@ -1,0 +1,105 @@
+#reply-actions {
+  --reply-inset: 16px;
+  --reply-target: 36px;
+  display: flex;
+  align-items: center;
+  justify-self: start;
+  /* Align the visible copy glyph, leaving the larger hit area transparent. */
+  margin-left: calc(var(--reply-inset) + 9px - var(--reply-target) / 2);
+}
+
+@media (pointer: coarse) { #reply-actions { --reply-target: 44px; } }
+@media (min-width: 720px) { #reply-actions { --reply-inset: 20px; } }
+:root[data-session-layout="console"] #reply-actions { --reply-inset: 30px; }
+@media (max-width: 620px) { :root[data-session-layout="console"] #reply-actions { --reply-inset: 26px; } }
+
+#reply-actions > button {
+  display: grid;
+  place-items: center;
+  position: relative;
+  top: -3px;
+  width: var(--reply-target);
+  height: var(--reply-target);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: color-mix(in srgb, var(--muted) 85%, transparent);
+  -webkit-tap-highlight-color: transparent;
+}
+#reply-actions > button::before {
+  content: "";
+  position: absolute;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+}
+#reply-actions svg, [data-reply-image] svg { width: 18px; height: 18px; }
+#reply-actions [data-reply-more] circle { stroke: currentColor; stroke-width: 1.4; }
+:root[data-session-layout="console"] #reply-actions > button { top: -8px; }
+#reply-actions .reply-tip {
+  visibility: hidden;
+  position: absolute;
+  z-index: 2;
+  bottom: calc(50% + 22px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 13px;
+  border-radius: 99px;
+  background: #303030;
+  box-shadow: inset 0 0 0 1px #ffffff0d, 0 4px 12px #0002;
+  color: #f5f5f5;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#reply-actions > button:is(:active, :focus-visible, [aria-expanded="true"])::before {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+#reply-actions > button:focus-visible:not([aria-expanded="true"]) .reply-tip { visibility: visible; }
+@media (hover: hover) {
+  #reply-actions > button:hover::before { background: color-mix(in srgb, var(--text) 8%, transparent); }
+  #reply-actions > button:hover:not([aria-expanded="true"]) .reply-tip { visibility: visible; }
+}
+#reply-actions > button.copied { color: var(--success); }
+.session-card-popover:has([data-reply-image]) { width: max-content; }
+.session-card-popover [data-reply-image] { padding: 0 12px; font-size: 14px; }
+@media (prefers-reduced-motion: no-preference) {
+  #reply-actions > button:active svg { transform: scale(.94); }
+  #reply-actions > [data-reply-more]:disabled svg { animation: composer-refresh-spin .8s linear infinite; }
+}
+#reply-actions > textarea { position: fixed; left: -10000px; top: 0; }
+#reply-actions [role="status"]:not(:empty) {
+  position: fixed;
+  inset: auto 50% 22dvh auto;
+  transform: translateX(50%);
+  z-index: 24;
+  width: max-content;
+  max-width: 85vw;
+  padding: 10px 16px;
+  background: var(--text);
+  color: var(--bg);
+  font-size: 14px;
+  border-radius: 10px;
+  pointer-events: none;
+}
+
+#reply-actions dialog {
+  width: min(460px, 94vw);
+  max-height: 88dvh;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  color: var(--text);
+  background: var(--panel);
+  text-align: center;
+  font-size: 14px;
+}
+#reply-actions dialog strong { color: var(--muted); font-size: 13px; font-weight: 500; }
+#reply-actions dialog::backdrop { background: var(--overlay); }
+#reply-actions dialog div { max-height: calc(88dvh - 130px); overflow: auto; margin: 12px 0; }
+#reply-actions dialog img { display: block; width: 100%; -webkit-touch-callout: default; }
+#reply-actions form { display: flex; gap: 10px; }
+#reply-actions form > * { flex: 1; display: grid; place-items: center; min-height: 44px; border: 0; border-radius: 12px; background: var(--panel-2); }
+#reply-actions a { background: var(--accent); color: var(--on-accent); text-decoration: none; }

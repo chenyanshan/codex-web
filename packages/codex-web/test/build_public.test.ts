@@ -90,3 +90,21 @@ test('compiled build validation rejects stale sources and damaged output instead
   await fs.unlink(path.join(sourceRoot, 'app.js'));
   await assert.rejects(verifyBuiltPublic({ sourceRoot, outdir }), /source file list/u);
 });
+
+test('only the module entry drops unused top-level declarations', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-web-tree-shaking-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const sourceRoot = path.join(dir, 'source');
+  const outdir = path.join(dir, 'output');
+  await fs.mkdir(sourceRoot);
+  const script = 'function unused() { return "unused marker"; } globalThis.ready = true;';
+  for (const name of ['app.js', 'classic.js']) await fs.writeFile(path.join(sourceRoot, name), script);
+  await buildPublic({ sourceRoot, outdir });
+  const entry = await fs.readFile(path.join(outdir, 'app.js'), 'utf8');
+  assert.doesNotMatch(entry, /unused marker/u);
+  const context = vm.createContext({});
+  vm.runInContext(entry, context);
+  assert.equal(context.ready, true);
+  vm.runInContext(await fs.readFile(path.join(outdir, 'classic.js'), 'utf8'), context);
+  assert.equal(context.unused(), 'unused marker');
+});

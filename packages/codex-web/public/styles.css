@@ -617,30 +617,11 @@ button:disabled {
   height: 18px;
 }
 
-.topbar-main,
-.topbar-meta {
+.topbar-main {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-}
-
-.topbar-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-  flex: 0 0 auto;
-}
-
-.topbar-actions .compact-button {
-  min-width: 44px;
-}
-
-.topbar-meta {
-  margin-top: 8px;
-  color: var(--muted);
-  font-size: 12px;
 }
 
 .page-title,
@@ -657,54 +638,10 @@ button:disabled {
   font-size: 14px;
 }
 
-.list-actions {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-}
-
-.list-actions.is-hidden {
-  display: none;
-}
-
-.session-strip {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
-  align-items: end;
-  margin-top: 10px;
-}
-
-.session-picker {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-}
-
-.session-picker label {
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.session-picker select {
-  width: 100%;
-  min-height: 36px;
-  padding: 7px 9px;
-  font-size: 12px;
-}
-
 .compact-button {
   min-height: 36px;
   padding: 0 12px;
   font-size: 12px;
-}
-
-.admin-console-action {
-  min-height: 36px;
-  padding: 0 12px;
-  border-color: color-mix(in srgb, var(--warn) 52%, var(--border));
-  color: var(--warn);
-  background: color-mix(in srgb, var(--warn) 8%, var(--panel));
 }
 
 .share-dialog {
@@ -734,56 +671,12 @@ button:disabled {
   border: 0;
 }
 
-.brand {
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.workspace {
-  min-width: 0;
-  text-align: right;
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.workspace strong {
-  display: block;
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--panel);
-  font-size: 12px;
-  color: var(--muted);
-}
-
 .status-dot {
   width: 8px;
   height: 8px;
   border-radius: 999px;
   background: var(--success);
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--success) 16%, transparent);
-}
-
-.status-pill[data-tone="warn"] .status-dot {
-  background: var(--warn);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--warn) 16%, transparent);
-}
-
-.status-pill[data-tone="danger"] .status-dot {
-  background: var(--danger);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger) 16%, transparent);
 }
 
 .screen {
@@ -1316,15 +1209,6 @@ button:disabled {
   font-weight: 800;
 }
 
-.project-rail-meta {
-  min-width: 0;
-  color: var(--muted);
-  font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .project-rail-list {
   min-height: 0;
   flex: 1;
@@ -1722,11 +1606,6 @@ button:disabled {
   .session-attention-state[data-state="running"] .session-status-dot { animation: none; }
 }
 
-.session-action-symbol {
-  font-size: 18px;
-  line-height: 1;
-}
-
 .session-action-icon {
   width: 16px;
   height: 16px;
@@ -1813,6 +1692,11 @@ button:disabled {
 
 .message-card.assistant.reasoning-summary {
   color: var(--muted);
+}
+
+#reply-actions {
+  height: 40px;
+  margin: -13px 0 0 16px;
 }
 
 .message-card.system {
@@ -2471,18 +2355,6 @@ button:disabled {
   color: var(--muted);
 }
 
-.toggle .archive-sort-button {
-  padding: 0;
-  display: grid;
-  place-items: center;
-}
-
-.archive-sort-icon {
-  width: 17px;
-  height: 17px;
-  fill: currentColor;
-}
-
 .toggle button[aria-pressed="true"] {
   background: var(--accent-2);
   color: var(--on-accent);
@@ -2525,12 +2397,6 @@ button:disabled {
 
 .composer:not(.is-centered) .message-editor-shell:not(.is-expanded) textarea {
   field-sizing: content;
-}
-
-.composer-action-buttons {
-  display: flex;
-  align-items: center;
-  gap: 6px;
 }
 
 .composer-toolbar {
@@ -2908,19 +2774,6 @@ button.panel-close:focus-visible { outline: 2px solid var(--focus); outline-offs
   margin-bottom: 6px;
   color: var(--danger);
   font-size: 12px;
-}
-
-.composer-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.composer-note {
-  font-size: 12px;
-  color: var(--muted);
 }
 
 .markdown-body {

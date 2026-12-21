@@ -197,7 +197,7 @@
       trigger.setAttribute('aria-expanded', 'false');
       if (restore && trigger.isConnected) trigger.focus();
     }
-    function open(trigger, html) {
+    function open(trigger, html, above = false) {
       const same = active?.trigger === trigger;
       close();
       if (same) return;
@@ -211,7 +211,7 @@
       active = { node, trigger, controller };
       const options = { signal: controller.signal };
       trigger.setAttribute('aria-expanded', 'true');
-      positionPopover(node, trigger);
+      positionPopover(node, trigger, above);
       const items = () => [...node.querySelectorAll('button:not(:disabled)')];
       items()[0]?.focus();
       document.addEventListener('click', event => {
@@ -228,6 +228,7 @@
       document.addEventListener('focusin', event => { if (!node.contains(event.target) && event.target !== trigger) close(); }, options);
       document.addEventListener('scroll', event => { if (!node.contains(event.target)) close(); }, { ...options, capture: true });
       window.addEventListener('resize', () => close(), options);
+      return node;
     }
     return Object.freeze({ open, close });
   }
@@ -390,7 +391,58 @@
     });
   }
 
+  function createReplyActions(context) {
+    const { state, t, owner, version, timelineMessageNode, isFinalAssistantTimelineItem, readerText } = context;
+    const feature = globalObject.CodexWebLazyFeature.createFeature({
+      globalName: 'CodexWebReplyActions', path: '/reply-actions.js' + version,
+      stylesheet: '/reply-actions.css' + version, context, getOwner: owner,
+    });
+    let active;
+    // Use the bounded display window. An older page, an unfinished turn
+    // or a later user message must never promote a historical answer.
+    return rendered => {
+      const item = rendered && !state.pendingTurn && !state.currentSession?.timelineHasNewer && state.timelineWindowEnd == null
+        && rendered.presentation.items.findLast(row => row.role === 'user' || row.role === 'assistant');
+      const text = item?.role === 'assistant' && !item.streaming && !item.severity
+        && (!item.lifecycle || item.lifecycle === 'completed')
+        && (isFinalAssistantTimelineItem(item) || (!item.phase && (!item.meta || item.meta === 'history')))
+        && readerText(item);
+      if (active) {
+        if (text && active.current() && active.text === text && active.item === item && active.language === state.language) return;
+        active.dispose?.();
+        active.slot.remove();
+        active = null;
+      }
+      if (!text) return;
+      const row = timelineMessageNode(item.id);
+      if (!row?.after) return;
+      const slot = document.createElement('div');
+      slot.id = 'reply-actions';
+      row.after(slot);
+      const key = owner();
+      const current = () => slot.isConnected && slot.previousElementSibling === row && key === owner();
+      const entry = { slot, text, item, current, language: state.language };
+      active = entry;
+      async function load() {
+        slot.replaceChildren();
+        try {
+          const view = await feature.ensure();
+          if (current()) entry.dispose = view.mount(slot, text, current);
+        } catch {
+          if (!current()) return;
+          const retry = document.createElement('button');
+          retry.textContent = t('Retry');
+          retry.title = t('Could not load this view. Try again.');
+          retry.onclick = load;
+          slot.append(retry);
+        }
+      }
+      void load();
+    };
+  }
+
   globalObject.CodexWebUi = Object.freeze({
+    createReplyActions,
     createPopoverController,
     DEFAULT_SESSION_LAYOUT,
     applySessionLayout,

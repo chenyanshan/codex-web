@@ -154,3 +154,27 @@ test('protected subtrees skip inner attribute checks and restoration stops after
   assert.equal(ui.restoreProtectedUiContentBlocks('__TEST_0__', [html], '__TEST_'), html);
   assert.equal(vm.runInContext('replacements', sandbox), 1, 'a fully restored transcript must not be scanned again');
 });
+
+test('optional views register Chinese labels with the existing renderer on load', async () => {
+  const context = vm.createContext({});
+  const load = async (name: string) => vm.runInContext(
+    await readFile(new URL(`../public/${name}.js`, import.meta.url), 'utf8'), context,
+  );
+  await load('ui-copy');
+  await load('ui-localization');
+  const ui = context.CodexWebLocalization.createRenderer({
+    state: { language: 'zh-CN' }, normalizeLanguage: (value: string) => value,
+    UI_TRANSLATIONS: context.CodexWebCopy,
+  });
+  const views = [
+    ['session-rename', 'Rename session', '重命名会话'],
+    ['admin-ui', 'Add Project', '添加项目'],
+    ['work-details-view', 'Modified', '修改'],
+    ['webhook-settings', 'Show key', '显示密钥'],
+  ];
+  for (const [name, key] of views) {
+    assert.equal(ui.t(key), key);
+    await load(name);
+  }
+  for (const [, key, label] of views) assert.equal(ui.t(key), label);
+});

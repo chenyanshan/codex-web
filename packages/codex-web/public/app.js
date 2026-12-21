@@ -277,7 +277,7 @@ const state = {
   workDetailsPolicyPendingSessionId: '',
 };
 
-const { formatShortDate, formatShortDateTime, translateUi, t, translateText, localizeUiHtml, localizeUiHtmlOutsideProtectedHtml, restoreProtectedUiContentBlocks, protectUiContentBlocks, findProtectedUiContentRanges, isProtectedUiContentTag, hasHtmlClass, hasHtmlAttribute, localizeElement, localizeFragment, unescapeBasicHtml, decodeHtmlCodePoint } = globalThis.CodexWebLocalization.createRenderer({
+const { formatShortDate, formatShortDateTime, translateUi, t, translateText, localizeUiHtml, restoreProtectedUiContentBlocks, protectUiContentBlocks, findProtectedUiContentRanges, localizeElement, localizeFragment } = globalThis.CodexWebLocalization.createRenderer({
   state,
   UI_TRANSLATIONS,
   normalizeLanguage,
@@ -290,7 +290,6 @@ const SESSION_FILE_UI = globalThis.CodexWebLazyFeature.createFeature({
   stylesheet: `/session-file-viewer.css?v=${encodeURIComponent(APP_BUILD_ID)}`,
   globalName: "CodexWebFileViewer", path: "/session-file-viewer.js" + `?v=${encodeURIComponent(APP_BUILD_ID)}`,
   getOwner: () => authRequestGeneration, onError: handleApiError,
-  asyncMethods: [], fallbacks: {},
   context: {
   localizeFragment,
   localizeElement,
@@ -329,7 +328,7 @@ const WEBHOOK_UI = globalThis.CodexWebLazyFeature.createFeature({
   copyTextToClipboard
 }
 });
-const { renderWebhookSettingsSection, renderWebhookDialogs, renderWebhookRotateConfirmDialog, normalizeWebhookEndpointPath, normalizeWebhookKeyHint, webhookKeyHintDisplay, webhookEndpointUrl, applyWebhookSettingsPayload, webhookResponseKey, webhookErrorMessage, handleWebhookRequestError, refreshWebhookSettings, setWebhookEnabled, requestWebhookKeyRotation, cancelWebhookKeyRotation, rotateWebhookKey, copyWebhookEndpoint, copyWebhookKey } = WEBHOOK_UI;
+const { renderWebhookSettingsSection, renderWebhookDialogs, webhookEndpointUrl, refreshWebhookSettings, setWebhookEnabled, requestWebhookKeyRotation, cancelWebhookKeyRotation, rotateWebhookKey, copyWebhookEndpoint, copyWebhookKey } = WEBHOOK_UI;
 
 const SESSION_PAGINATION = SESSION_PAGINATION_API.createController({
   state,
@@ -649,6 +648,12 @@ const SESSION_ATTENTION = globalThis.CodexWebSessionAttention.createController({
 const loadSessionOpenData = globalThis.CodexWebSessionLoader.createLoader({
   state, apiFetch, isFatalSessionOpenError, timelinesHaveStableOverlap, mergeLatestTimelineHistory, getOwner: recoveryOwnerKey,
 });
+const syncReplyActions = UI.createReplyActions({
+  state, t, owner: recoveryOwnerKey, version: adminAssetVersion, timelineMessageNode, isFinalAssistantTimelineItem,
+  writeClipboard, legacyCopyText,
+  readerText: item => activeMessageReaderId === item.id ? MESSAGE_PREVIEW.exactText(item) : !item.contentPreview && item.text,
+  markdown: text => exceedsMessageRenderBudget(text) ? null : renderMarkdown(text),
+});
 const MESSAGE_PREVIEW = globalThis.CodexWebLazyFeature.createFeature({
   globalName: 'CodexWebMessagePreview', path: `/message-preview.js?v=${encodeURIComponent(APP_BUILD_ID)}`,
   getOwner: recoveryOwnerKey,
@@ -658,7 +663,7 @@ const MESSAGE_PREVIEW = globalThis.CodexWebLazyFeature.createFeature({
     hasVerifiedSessionHistory, canViewCurrentWorkDetails, isManagedMultiUserPrincipal, syncCurrentWorkDetailsAccessFromSessions,
     captureTimelineViewport, replaceTimelineEntry, refreshChatDynamicUi, timelineMessageNode,
     restoreTimelineViewport, scheduleCurrentTimelineSave, readFailed: FULL_MESSAGE_READ_FAILED,
-    t, escapeHtml, readerChanged: id => { activeMessageReaderId = id; },
+    t, escapeHtml, readerChanged: id => { activeMessageReaderId = id; syncReplyActions(renderedTimeline); },
     readSharedSession: (token, signal) => apiFetch(`/api/share/${encodeURIComponent(token)}/session`, { signal, skipAuth: true }),
     owner: recoveryOwnerKey, scope: messagePreviewScope, offline: FULL_MESSAGE_OFFLINE,
     isShared: isShareContext, isObserved: isAdminObservedSession, exceedsBudget: exceedsMessageRenderBudget,
@@ -1180,6 +1185,7 @@ function render() {
   }
   bindGlobalEvents();
   bindTimelineActionEvents();
+  syncReplyActions(renderedTimeline);
   syncQuestionView();
   if (questionFocus?.isConnected) questionFocus.focus({ preventScroll: true });
   syncWorkDetailsDialogContent(workReading);
@@ -4631,6 +4637,7 @@ function refreshChatDynamicUi({ timelineChanged = true } = {}) {
       bindTimelineActionEvents({ reset: false });
     }
   }
+  syncReplyActions(renderedTimeline);
   syncQuestionView();
   if (questionFocus?.isConnected) questionFocus.focus({ preventScroll: true });
   syncComposerStatusDisplay();
@@ -4940,6 +4947,7 @@ function htmlToElement(html) {
 function bindTimelineActionEvents({ reset = true } = {}) {
   const timeline = document.querySelector('#timeline');
   if (globalThis.CodexWebMessagePreview) MESSAGE_PREVIEW.sync();
+  if (!timeline) syncReplyActions(null);
   if (!timeline || (timeline === boundTimeline && !timelineEventController?.signal.aborted)) return;
   if (boundTimeline || !timelineEventController || timelineEventController.signal.aborted) beginTimelineEventBindings();
   boundTimeline = timeline;
@@ -6679,19 +6687,22 @@ async function copyShareLink(url, { renderAfter = true } = {}) {
   return false;
 }
 
-async function copyTextToClipboard(value, inputSelector = '') {
-  const normalized = String(value || '').trim();
-  if (!normalized) {
-    return false;
-  }
+function copyTextToClipboard(value, inputSelector = '') {
+  const text = String(value || '').trim();
+  return writeClipboard(text, () => legacyCopyText(text, inputSelector));
+}
+
+async function writeClipboard(text, fallback) {
+  if (!text) return false;
   try {
     if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(normalized);
+      await navigator.clipboard.writeText(text);
       return true;
     }
-  } catch (_error) {
+  } catch {
+    // A denied Clipboard API may still allow a user-initiated selection copy.
   }
-  return legacyCopyText(normalized, inputSelector);
+  return fallback();
 }
 
 function legacyCopyText(value, inputSelector) {

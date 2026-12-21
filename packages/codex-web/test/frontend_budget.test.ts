@@ -20,7 +20,7 @@ test('production startup dependency graph stays self-contained and within the we
     assert.ok(loadedSources.includes('draft-store.js'));
     assert.ok(loadedSources.includes('request-context.js'));
     assert.ok(loadedSources.includes('settings-ui.js'), 'conversation setting saves are available at startup');
-    for (const asset of ['admin-ui.js', 'admin-data.js', 'admin-editor.js', 'admin-ui.css', 'work-details-view.js', 'work-details-view.css', 'session-file-viewer.js', 'session-file-viewer.css', 'webhook-settings.js', 'session-rename.js', 'message-preview.js', 'message-preview.css', 'app-settings-view.js', 'settings-ui.css']) {
+    for (const asset of ['admin-ui.js', 'admin-data.js', 'admin-editor.js', 'admin-ui.css', 'work-details-view.js', 'work-details-view.css', 'session-file-viewer.js', 'session-file-viewer.css', 'webhook-settings.js', 'session-rename.js', 'message-preview.js', 'reply-actions.js', 'reply-actions.css', 'reply-image.js', 'message-preview.css', 'app-settings-view.js', 'settings-ui.css']) {
       assert.ok(!loadedSources.includes(asset), `${asset} loads when its view opens`);
     }
     const assets = await Promise.all(dependencies.map((asset) => readFile(path.join(outdir, asset))));

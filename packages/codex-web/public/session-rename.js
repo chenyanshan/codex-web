@@ -1,4 +1,11 @@
 (function initializeSessionRename(globalScope) {
+  Object.assign((globalScope.CodexWebOptionalCopy ||= {})['zh-CN'] ||= {}, {
+    'Rename session': '重命名会话',
+    'Session name': '会话名称',
+    'Up to 120 characters. Saved in Codex.': '最多 120 个字符，保存到 Codex。',
+    'Saving…': '正在保存…',
+    'Could not save the session name. Try again.': '会话名称保存失败，请重试。',
+  });
   function createController({ state, t, escapeHtml, escapeAttribute, render, listen, apiFetch, isReadOnly, isShare, rememberFocus, restoreFocus, applyName, canRename }) {
     let dialog = null;
     let revision = 0;

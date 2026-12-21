@@ -45,7 +45,7 @@ try {
   const emitted = await fs.readFile(new URL('../dist/public/app.js', import.meta.url), 'utf8');
   const appScript = await page.locator('script[src*="/app.js"]').getAttribute('src');
   const buildId = new URL(appScript, url).searchParams.get('v');
-  const portableAssets = ['runtime-settings.js', 'user-input-view.js', 'user-input-view.css', 'work-details-view.css', 'message-preview.js', 'message-preview.css'];
+  const portableAssets = ['runtime-settings.js', 'user-input-view.js', 'user-input-view.css', 'work-details-view.css', 'message-preview.js', 'reply-actions.js', 'reply-actions.css', 'reply-image.js', 'message-preview.css'];
   const adminAssets = ['admin-ui.js', 'admin-ui.css', 'admin-data.js', 'admin-editor.js'];
   const settingsAssets = ['app-settings-view.js', 'settings-ui.css'];
   const notInShell = new Set([...startupBundle.inputs, ...settingsAssets, ...adminAssets, 'session-file-viewer.js', 'session-file-viewer.css', 'webhook-settings.js', ...portableAssets]);
